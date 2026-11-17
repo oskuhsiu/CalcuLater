@@ -9,6 +9,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SettingsSectionOperations,
     SettingsSectionHelp,
     SettingsSectionOther,
+    SettingsSectionPracticeLength,
     SettingsSectionCount,
 };
 
@@ -183,12 +184,13 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         case SettingsSectionOperations: return 4;
         case SettingsSectionHelp: return 1;
         case SettingsSectionOther: return 2;
+        case SettingsSectionPracticeLength: return 2;
     }
     return 0;
 }
 
 - (NSString *)headerTextForSection:(NSInteger)section {
-    return @[@"答題方式", @"練一練：題目範圍", @"練一練：運算類型", @"練習小幫手", @"陪伴與音效"][section];
+    return @[@"答題方式", @"練一練：題目範圍", @"練一練：運算類型", @"練習小幫手", @"陪伴與音效", @"練習長度"][section];
 }
 
 - (NSString *)footerTextForSection:(NSInteger)section {
@@ -201,6 +203,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
             return @"至少保留一種運算。想換一種練習？先開啟新的運算，再關閉原本的就好。";
         case SettingsSectionOther:
             return @"變更會自動儲存，不必按「完成」也不會遺失。";
+        case SettingsSectionPracticeLength:
+            return @"適用「練一練」和「想一想」，下次進入時套用。「學一學」和錯題重練保留原本的題數。";
         default: return nil;
     }
 }
@@ -253,7 +257,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     if (indexPath.section == SettingsSectionAnswerMode) {
         BOOL writing = indexPath.row == AnswerModeWriting;
         cell.titleLabel.text = writing ? @"手寫草稿" : @"選擇題";
-        cell.detailLabel.text = writing ? @"寫下計算過程，再顯示答案自行核對。不會辨識手寫，也不會自動判分。"
+        cell.detailLabel.text = writing ? @"自由寫或跟著引導寫，再自行核對。不會辨識手寫，也不會自動判分。"
                                            : @"從選項中點選答案，遊戲會判斷對錯。";
         selected = self.settingsManager.answerMode == indexPath.row;
         cell.accessibilityIdentifier = [NSString stringWithFormat:@"settings.answerMode.%ld", (long)indexPath.row];
@@ -281,6 +285,13 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.accessibilityTraits = UIAccessibilityTraitStaticText;
         cell.accessibilityIdentifier = @"settings.help";
+    } else if (indexPath.section == SettingsSectionPracticeLength) {
+        BOOL unlimited = indexPath.row == 0;
+        cell.titleLabel.text = unlimited ? @"無限練習" : @"每輪10題";
+        cell.detailLabel.text = unlimited ? @"持續出題，按「先休息」查看這次完成的題數。" : @"完成 10 題後，看看這次的收穫。";
+        selected = self.settingsManager.unlimitedPractice == unlimited;
+        cell.accessibilityIdentifier = [NSString stringWithFormat:@"settings.practiceLength.%ld", (long)indexPath.row];
+        cell.accessibilityHint = @"點兩下選擇，立即儲存";
     } else {
         BOOL sound = indexPath.row == 0;
         cell.titleLabel.text = sound ? @"音效" : @"梅西老師";
@@ -322,6 +333,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
         self.settingsManager.answerMode = (AnswerMode)indexPath.row;
     } else if (indexPath.section == SettingsSectionDifficulty) {
         self.settingsManager.drillTier = indexPath.row + 1;
+    } else if (indexPath.section == SettingsSectionPracticeLength) {
+        self.settingsManager.unlimitedPractice = indexPath.row == 0;
     } else if (indexPath.section == SettingsSectionOperations || indexPath.section == SettingsSectionOther) {
         UISwitch *toggle = (UISwitch *)[tableView cellForRowAtIndexPath:indexPath].accessoryView;
         if (![toggle isKindOfClass:UISwitch.class]) return;

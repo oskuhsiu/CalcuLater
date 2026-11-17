@@ -73,11 +73,11 @@
                                        background:ChildUI.mintGreen
                                             action:@selector(lessonsTapped)];
     UIView *drillCard = [self largeCardWithTitle:@"✏️ 練一練"
-                                         subtitle:@"10 題小挑戰，慢慢練習"
+                                         subtitle:@"隨時開始，隨時休息"
                                       background:ChildUI.pumpkinOrange
                                            action:@selector(drillsTapped)];
     UIView *wordCard = [self largeCardWithTitle:@"📝 想一想"
-                                        subtitle:@"5 個生活故事（1～3 年級）"
+                                        subtitle:@"生活裡的數學（1～3 年級）"
                                      background:ChildUI.lavender
                                           action:@selector(wordProblemsTapped)];
     lessonCard.accessibilityIdentifier = @"home.lessons";

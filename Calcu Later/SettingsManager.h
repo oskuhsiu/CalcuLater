@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import "HandwritingGuideOptions.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -44,6 +45,8 @@ typedef NS_ENUM(NSInteger, SettingsOperation) {
 
 // Phase 4 / 7 新欄位
 @property (nonatomic, assign) AnswerMode answerMode;
+@property (nonatomic, assign) BOOL unlimitedPractice;
+@property (nonatomic, assign) HandwritingGuideOptions handwritingGuideOptions;
 @property (nonatomic, assign) BOOL soundEffectsEnabled;
 @property (nonatomic, assign) BOOL mascotEnabled;
 

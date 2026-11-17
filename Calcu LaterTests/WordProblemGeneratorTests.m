@@ -8,6 +8,11 @@
 #import "ArithmeticProblem.h"
 #import "DistractorGenerator.h"
 
+@interface WordProblemGenerator (ExpandedStoryTesting)
++ (WordProblem *)generateOnceFromTemplates:(NSArray<WordProblemTemplate *> *)templates
+                                    grade:(NSInteger)grade excluding:(nullable NSString *)lastTemplateID;
+@end
+
 @interface WordProblemGeneratorTests : XCTestCase
 @end
 
@@ -264,6 +269,104 @@
         }
     }
     XCTAssertGreaterThan(checked, 0, @"應該抽到一些二步驟題");
+}
+
+- (WordProblem *)expandedProblemWithID:(NSString *)templateID a:(NSInteger)a b:(NSInteger)b c:(NSInteger)c {
+    NSPredicate *match = [NSPredicate predicateWithFormat:@"templateID == %@", templateID];
+    WordProblemTemplate *source = [[WordProblemCatalog allTemplates] filteredArrayUsingPredicate:match].firstObject;
+    XCTAssertNotNil(source);
+    WordProblemTemplate *fixed = [[WordProblemTemplate alloc] initWithID:source.templateID grade:source.grade
+        operator:source.operatorSymbol pattern:source.storyPattern unit:source.unit minA:a maxA:a minB:b maxB:b
+        requireAGreaterEqB:source.requireAGreaterEqualB requireDivisible:source.requireDivisible
+        missingAddend:source.missingAddend missingSubtrahend:source.missingSubtrahend missingMinuend:source.missingMinuend
+        requireRemainder:source.requireRemainder operator2:source.operator2 minC:c maxC:c isFraction:source.isFraction
+        groupingContext:source.groupingContext strategyPattern:source.strategyPattern];
+    WordProblem *problem = [WordProblemGenerator generateOnceFromTemplates:@[fixed] grade:source.grade excluding:nil];
+    XCTAssertNotNil(problem);
+    return problem;
+}
+
+- (void)testDoubleEndedQueuesAndReadingEndPagesCountTheSharedStartingPointOnce {
+    WordProblem *single = [self expandedProblemWithID:@"g2_two_queue_both_ends" a:1 b:1 c:1];
+    XCTAssertEqual(single.answer, 1);
+    XCTAssertEqual(single.intermediate, 2);
+    XCTAssertEqualObjects(single.operator2, @"-");
+    XCTAssertEqual(single.number3, 1);
+    WordProblem *queue = [self expandedProblemWithID:@"g2_two_queue_both_ends" a:4 b:6 c:1];
+    XCTAssertEqual(queue.answer, 9);
+    XCTAssertTrue([queue.storyText containsString:@"只算 1 次"]);
+    WordProblem *onePage = [self expandedProblemWithID:@"g2_two_reading_endpage" a:21 b:1 c:1];
+    XCTAssertEqual(onePage.answer, 21);
+    WordProblem *fivePages = [self expandedProblemWithID:@"g2_two_reading_endpage" a:21 b:5 c:1];
+    XCTAssertEqual(fivePages.answer, 25);
+    XCTAssertEqual(fivePages.intermediate, 26);
+    XCTAssertTrue([fivePages.storyText containsString:@"這次閱讀的第 1 頁"]);
+}
+
+- (void)testReverseComparisonsAndOccupiedSlotsPreserveTheQuestionedQuantity {
+    WordProblem *less = [self expandedProblemWithID:@"g1_add_reverse_less" a:24 b:7 c:0];
+    XCTAssertEqual(less.answer, 31);
+    XCTAssertTrue([less.storyText containsString:@"比小美少 7 枝"]);
+    WordProblem *more = [self expandedProblemWithID:@"g1_sub_reverse_more" a:31 b:7 c:0];
+    XCTAssertEqual(more.answer, 24);
+    WordProblem *equalize = [self expandedProblemWithID:@"g1_miss_equalize_beads" a:24 b:7 c:0];
+    XCTAssertEqual(equalize.answer, 17);
+    XCTAssertTrue(equalize.missingAddend);
+    XCTAssertEqualObjects([equalize equationTextRevealingAnswer:NO], @"? + 7 = 24");
+    WordProblem *hooks = [self expandedProblemWithID:@"g1_subt_occupied_hooks" a:18 b:5 c:0];
+    XCTAssertEqual(hooks.answer, 13);
+    XCTAssertTrue(hooks.missingSubtrahend);
+    XCTAssertEqualObjects(hooks.unit, @"頂");
+    XCTAssertEqualObjects([hooks equationTextRevealingAnswer:NO], @"18 − ? = 5");
+}
+
+- (void)testChangedComparisonsRoutesAndBudgetsUseEveryQuantity {
+    WordProblem *comparison = [self expandedProblemWithID:@"g2_two_comparison_after_gain" a:150 b:60 c:20];
+    XCTAssertEqual(comparison.answer, 70);
+    XCTAssertEqual(comparison.intermediate, 90);
+    WordProblem *route = [self expandedProblemWithID:@"g2_two_route_difference" a:150 b:130 c:200];
+    XCTAssertEqual(route.answer, 80);
+    XCTAssertEqual(route.intermediate, 280);
+    WordProblem *budget = [self expandedProblemWithID:@"g3_two_budget_shortfall" a:500 b:300 c:450];
+    XCTAssertEqual(budget.answer, 350);
+    XCTAssertEqual(budget.intermediate, 800);
+    WordProblem *stock = [self expandedProblemWithID:@"g3_two_stock_discrepancy" a:2000 b:600 c:400];
+    XCTAssertEqual(stock.answer, 1000);
+    XCTAssertEqual(stock.intermediate, 1400);
+}
+
+- (void)testDivisionOfMeasurementsPriceAndRatiosKeepsEachAnswerRole {
+    NSDictionary<NSString *, NSString *> *units = @{
+        @"g3_div_equal_length": @"公分", @"g3_div_unit_price": @"元", @"g3_div_ratio_factor": @"倍",
+    };
+    for (NSString *templateID in units) {
+        WordProblem *problem = [self expandedProblemWithID:templateID a:84 b:7 c:0];
+        XCTAssertEqual(problem.answer, 12);
+        XCTAssertEqual(problem.remainder, 0);
+        XCTAssertEqualObjects(problem.unit, units[templateID]);
+        XCTAssertNil(problem.groupingContext);
+        XCTAssertFalse([problem.strategyHintText containsString:@"12"]);
+    }
+    WordProblem *pieces = [self expandedProblemWithID:@"g3_rem_material_pieces" a:85 b:7 c:0];
+    XCTAssertEqual(pieces.answer, 12);
+    XCTAssertEqual(pieces.remainder, 1);
+    XCTAssertEqualObjects(pieces.unit, @"段");
+    XCTAssertTrue([pieces.storyText containsString:@"完整的緞帶"]);
+    XCTAssertTrue([pieces.strategyHintText containsString:@"公分"]);
+    XCTAssertNil(pieces.groupingContext);
+    XCTAssertTrue([pieces.workedExplanationText containsString:@"12 × 7 + 1 = 85"]);
+}
+
+- (void)testSetAndEqualDurationFractionsReferToTheEntireNamedWhole {
+    WordProblem *set = [self expandedProblemWithID:@"g3_frac_set_selection" a:2 b:5 c:0];
+    XCTAssertEqual(set.answerNumerator, 2);
+    XCTAssertEqual(set.answerDenominator, 5);
+    XCTAssertTrue([set.storyText containsString:@"整袋珠子"]);
+    WordProblem *duration = [self expandedProblemWithID:@"g3_frac_duration_progress" a:2 b:5 c:0];
+    XCTAssertEqual(duration.answerNumerator, 2);
+    XCTAssertEqual(duration.answerDenominator, 5);
+    XCTAssertTrue([duration.storyText containsString:@"每段花的時間一樣長"]);
+    XCTAssertEqualObjects([duration equationTextRevealingAnswer:YES], @"答案：2/5");
 }
 
 @end

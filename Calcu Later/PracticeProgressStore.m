@@ -25,10 +25,10 @@
 - (NSInteger)completedQuestions { return MAX(0, [self.defaults integerForKey:@"practice.v1.questions"]); }
 - (NSInteger)independentAnswers { return MAX(0, [self.defaults integerForKey:@"practice.v1.independent"]); }
 - (void)recordFinishedSession:(PracticeSession *)session {
-    if (!session.finished || session.questions.count == 0 || [self.recordedSessions containsObject:session]) return;
+    if (!session.finished || session.completedCount == 0 || [self.recordedSessions containsObject:session]) return;
     [self.recordedSessions addObject:session];
     [self.defaults setInteger:self.completedSessions + 1 forKey:@"practice.v1.sessions"];
-    [self.defaults setInteger:self.completedQuestions + session.questions.count forKey:@"practice.v1.questions"];
+    [self.defaults setInteger:self.completedQuestions + session.completedCount forKey:@"practice.v1.questions"];
     [self.defaults setInteger:self.independentAnswers + session.independentCount forKey:@"practice.v1.independent"];
 }
 @end

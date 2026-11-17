@@ -85,6 +85,9 @@
 
     self.answerMode = (AnswerMode)[self integerForKey:@"answerMode" fallback:AnswerModeMultipleChoice
                                             minimum:AnswerModeMultipleChoice maximum:AnswerModeWriting];
+    self.unlimitedPractice = [self _objOrDefault:@"unlimitedPractice"] ? [d boolForKey:@"unlimitedPractice"] : YES;
+    self.handwritingGuideOptions = (HandwritingGuideOptions)[self integerForKey:@"handwritingGuideOptions"
+        fallback:HandwritingGuideOptionAll minimum:0 maximum:HandwritingGuideOptionAll];
     self.soundEffectsEnabled = [self _objOrDefault:@"soundEffectsEnabled"] ? [d boolForKey:@"soundEffectsEnabled"] : YES;
     self.mascotEnabled = [self _objOrDefault:@"mascotEnabled"] ? [d boolForKey:@"mascotEnabled"] : YES;
 }
@@ -114,6 +117,8 @@
     [d setBool:self.hintAnimated forKey:@"hintAnimated"];
 
     [d setInteger:(NSInteger)self.answerMode forKey:@"answerMode"];
+    [d setBool:self.unlimitedPractice forKey:@"unlimitedPractice"];
+    [d setInteger:self.handwritingGuideOptions forKey:@"handwritingGuideOptions"];
     [d setBool:self.soundEffectsEnabled forKey:@"soundEffectsEnabled"];
     [d setBool:self.mascotEnabled forKey:@"mascotEnabled"];
 

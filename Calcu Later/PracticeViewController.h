@@ -8,8 +8,6 @@ typedef NS_ENUM(NSInteger, PracticeKind) {
     PracticeKindStory,
 };
 
-/// Shared native exercise surface: finite sessions, deliberate progression,
-/// readable feedback, a separate teaching sheet, and a real scratchpad layout.
 @interface PracticeViewController : UIViewController
 - (instancetype)initWithKind:(PracticeKind)kind lesson:(nullable Lesson *)lesson grade:(NSInteger)grade;
 @end

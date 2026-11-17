@@ -148,7 +148,9 @@
     [[XCUIDevice sharedDevice] pressButton:XCUIDeviceButtonHome];
     [self.app activate];
     XCTAssertEqualObjects(self.app.staticTexts[@"story.text"].label, story);
-    XCTAssertTrue(self.app.buttons[@"session.next"].hittable);
+    XCTNSPredicateExpectation *ready = [[XCTNSPredicateExpectation alloc]
+        initWithPredicate:[NSPredicate predicateWithFormat:@"hittable == YES"] object:self.app.buttons[@"session.next"]];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[ready] timeout:5], XCTWaiterResultCompleted);
     [self capture:@"14-remainder-persistent-answer"];
     [self.app.buttons[@"session.next"] tap];
     XCTAssertTrue([self.app.scrollViews[@"session.summary"] waitForExistenceWithTimeout:5]);

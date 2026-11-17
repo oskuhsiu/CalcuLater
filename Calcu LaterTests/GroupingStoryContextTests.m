@@ -60,6 +60,8 @@
         @"g2_mul_age": @[@2, @5, @3, @9],
         @"g2_mul_price_pen": @[@5, @9, @2, @9],
         @"g2_mul_price_snack": @[@6, @9, @2, @9],
+        @"g2_mul_jump_interval": @[@2, @9, @2, @9],
+        @"g2_mul_practice_duration": @[@2, @9, @2, @9],
         @"g3_mul_multiple": @[@15, @45, @3, @9],
         @"g3_mul_bag": @[@12, @25, @3, @9],
         @"g3_mul_ticket3": @[@120, @280, @3, @8],
@@ -77,6 +79,10 @@
         @"g3_mul_square_peri": @[@5, @60, @4, @4],
         @"g3_div_avg_page": @[@60, @360, @2, @9],
         @"g3_div_avg_money": @[@60, @360, @2, @9],
+        @"g3_div_equal_length": @[@60, @360, @3, @9],
+        @"g3_div_unit_price": @[@60, @360, @3, @9],
+        @"g3_div_ratio_factor": @[@30, @360, @2, @9],
+        @"g3_rem_material_pieces": @[@50, @280, @3, @9],
     };
 }
 
@@ -112,8 +118,8 @@
     NSMutableSet<NSString *> *expected = [NSMutableSet setWithArray:grouping.allKeys];
     [expected addObjectsFromArray:textOnly.allKeys];
     XCTAssertEqual(grouping.count, 32u);
-    XCTAssertEqual(textOnly.count, 20u);
-    XCTAssertEqual(expected.count, 52u);
+    XCTAssertEqual(textOnly.count, 26u);
+    XCTAssertEqual(expected.count, 58u);
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSUInteger grade2Multiply = 0, grade3Multiply = 0, exactDivision = 0, remainderDivision = 0;
     NSUInteger builds = 0, shares = 0, packs = 0;
@@ -169,10 +175,10 @@
         }
     }
     XCTAssertEqualObjects(seen, expected);
-    XCTAssertEqual(grade2Multiply, 16u);
+    XCTAssertEqual(grade2Multiply, 18u);
     XCTAssertEqual(grade3Multiply, 18u);
-    XCTAssertEqual(exactDivision, 12u);
-    XCTAssertEqual(remainderDivision, 6u);
+    XCTAssertEqual(exactDivision, 15u);
+    XCTAssertEqual(remainderDivision, 7u);
     XCTAssertEqual(builds, 19u);
     XCTAssertEqual(shares, 5u);
     XCTAssertEqual(packs, 8u);

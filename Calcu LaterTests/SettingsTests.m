@@ -31,6 +31,8 @@
     SettingsManager *settings = [self freshManager];
     XCTAssertEqual(settings.drillTier, DrillTierD2);
     XCTAssertEqual(settings.answerMode, AnswerModeMultipleChoice);
+    XCTAssertTrue(settings.unlimitedPractice);
+    XCTAssertEqual(settings.handwritingGuideOptions, HandwritingGuideOptionAll);
     XCTAssertTrue(settings.operationAddition);
     XCTAssertTrue(settings.operationSubtraction);
     XCTAssertFalse(settings.operationMultiplication);
@@ -52,6 +54,12 @@
         XCTAssertEqual([self freshManager].answerMode, AnswerModeMultipleChoice);
         XCTAssertEqual([self.defaults integerForKey:@"answerMode"], AnswerModeMultipleChoice);
     }
+    for (id value in @[@(-1), @64, @0.5, @"not guide options", @[], @{}]) {
+        [self.defaults setObject:value forKey:@"handwritingGuideOptions"];
+        XCTAssertEqual([self freshManager].handwritingGuideOptions, HandwritingGuideOptionAll);
+    }
+    [self.defaults setInteger:0 forKey:@"handwritingGuideOptions"];
+    XCTAssertEqual([self freshManager].handwritingGuideOptions, 0u);
 }
 
 - (void)testValidChoicesAndNumericLaunchArgumentsArePreserved {
@@ -234,6 +242,13 @@
     XCTAssertNil(help.accessoryView);
     XCTAssertEqual(help.selectionStyle, UITableViewCellSelectionStyleNone);
     XCTAssertTrue([[self detailInCell:help].text containsString:@"不需要另外開啟"]);
+    [table.delegate tableView:table didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:5]];
+    XCTAssertFalse([self freshManager].unlimitedPractice);
+    XCTAssertEqual([self cellInTable:table section:5 row:1].accessoryType, UITableViewCellAccessoryCheckmark);
+    XCTAssertEqualObjects([self cellInTable:table section:5 row:1].accessibilityIdentifier, @"settings.practiceLength.1");
+    [table.delegate tableView:table didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:5]];
+    XCTAssertTrue([self freshManager].unlimitedPractice);
+    XCTAssertEqual([self cellInTable:table section:5 row:0].accessoryType, UITableViewCellAccessoryCheckmark);
 }
 
 - (void)testSwitchesSaveImmediatelyAndLastOperationExplainsRejection {
