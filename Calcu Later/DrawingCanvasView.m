@@ -6,6 +6,20 @@
 
 static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對照。";
 
+static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
+    if (CGRectContainsPoint(rect, end)) return YES;
+    CGRect bounds = CGRectStandardize(CGRectMake(start.x, start.y, end.x - start.x, end.y - start.y));
+    if (CGPointEqualToPoint(start, end) || !CGRectIntersectsRect(bounds, rect)) return NO;
+
+    UIBezierPath *segment = [UIBezierPath bezierPath];
+    [segment moveToPoint:start];
+    [segment addLineToPoint:end];
+    CGPathRef inside = CGPathCreateCopyOfLineByIntersectingPath(segment.CGPath, [UIBezierPath bezierPathWithRect:rect].CGPath, false);
+    BOOL hits = !CGPathIsEmpty(inside);
+    CGPathRelease(inside);
+    return hits;
+}
+
 /// Once committed, a stroke is immutable. Clear history can retain it without copying paths.
 @interface CLCanvasStroke : NSObject
 @property (nonatomic, strong) UIBezierPath *path;
@@ -68,7 +82,8 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 @property (nonatomic) NSUInteger canonicalGuideIndex;
 @property (nonatomic, copy) NSIndexSet *visibleGuideIndexes;
 @property (nonatomic, readwrite) BOOL guideCompleted;
-@property (nonatomic, strong, nullable) HandwritingGuideStep *armedGuideStep;
+@property (nonatomic) BOOL strokeCanAdvanceGuide;
+@property (nonatomic, strong, nullable) NSTimer *guideAdvanceTimer;
 @property (nonatomic, strong) NSMutableSet<NSValue *> *triggeredGuideTargets;
 @end
 
@@ -99,7 +114,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
     self.accessibilityIdentifier = @"scratchpad.canvas";
     self.accessibilityLabel = @"計算草稿板";
     self.accessibilityLanguage = @"zh-TW";
-    self.accessibilityHint = @"可以畫圖或寫字幫助思考，兩根手指可移動計算紙。這裡不會辨識或檢查答案。可用動作選單清除或復原。";
+    self.accessibilityHint = @"可以畫圖或寫字幫助思考。這裡不會辨識或檢查答案。可用動作選單清除或復原。";
     self.accessibilityTraits = UIAccessibilityTraitAllowsDirectInteraction;
     [self updateAccessibilityState];
 }
@@ -162,7 +177,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 }
 - (void)setGuideOptions:(HandwritingGuideOptions)guideOptions {
     NSParameterAssert((guideOptions & ~HandwritingGuideOptionAll) == 0);
-    if (_guideOptions != guideOptions) self.armedGuideStep = nil;
+    if (_guideOptions != guideOptions) [self cancelGuideAdvance];
     _guideOptions = guideOptions;
     [self updateVisibleGuideIndexes];
 }
@@ -175,7 +190,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
     } else {
         self.canonicalGuideIndex = next;
     }
-    self.armedGuideStep = nil;
+    [self cancelGuideAdvance];
     [self setNeedsDisplay];
     return YES;
 }
@@ -189,7 +204,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
         if (previous == NSNotFound) return NO;
         self.canonicalGuideIndex = previous;
     }
-    self.armedGuideStep = nil;
+    [self cancelGuideAdvance];
     [self setNeedsDisplay];
     return YES;
 }
@@ -198,7 +213,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
         : [HandwritingGuide guideWithNumber1:problem.number1 number2:problem.number2 operator:problem.operatorSymbol minimumSize:minimumSize];
     self.canonicalGuideIndex = 0;
     self.guideCompleted = NO;
-    self.armedGuideStep = nil;
+    [self cancelGuideAdvance];
     [self.triggeredGuideTargets removeAllObjects];
     [self updateVisibleGuideIndexes];
 }
@@ -206,18 +221,14 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
     self.guide = [HandwritingGuide guideWithNumber1:number1 number2:number2 operator:operatorSymbol minimumSize:minimumSize];
     self.canonicalGuideIndex = 0;
     self.guideCompleted = NO;
-    self.armedGuideStep = nil;
+    [self cancelGuideAdvance];
     [self.triggeredGuideTargets removeAllObjects];
     [self updateVisibleGuideIndexes];
 }
-- (void)cancelActiveStroke {
-    BOOL hadActiveStroke = self.hasActiveStroke;
-    self.activeTouch = nil;
-    self.activeStroke = nil;
-    self.armedGuideStep = nil;
-    [self setNeedsDisplay];
-    [self updateAccessibilityState];
-    if (hadActiveStroke) [self.delegate drawingCanvasDidCancelGuideAdvance:self];
+- (void)cancelGuideAdvance {
+    [self.guideAdvanceTimer invalidate];
+    self.guideAdvanceTimer = nil;
+    self.strokeCanAdvanceGuide = NO;
 }
 
 #pragma mark - Single-stroke touch tracking
@@ -233,8 +244,8 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
     self.activeTouch = primary;
     CGPoint point = [primary preciseLocationInView:self];
     self.activeStroke = [[CLCanvasStroke alloc] initWithPoint:point];
-    self.armedGuideStep = self.guideAdvancesOnTouch && !self.guideTargetTriggered && CGRectContainsPoint(self.guideFocusRect, point)
-        ? self.currentGuideStep : nil;
+    self.strokeCanAdvanceGuide = !self.guideAdvanceTimer && self.guideAdvancesOnTouch && !self.guideTargetTriggered;
+    [self appendStrokePoint:point];
     [self setNeedsDisplay];
     [self updateAccessibilityState];
 }
@@ -247,53 +258,68 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 
 - (void)appendSamplesForTouch:(UITouch *)touch event:(UIEvent *)event {
     for (UITouch *sample in [event coalescedTouchesForTouch:touch]) {
-        [self.activeStroke appendPoint:[sample preciseLocationInView:self]];
+        [self appendStrokePoint:[sample preciseLocationInView:self]];
     }
     // Include the event's final position even if the coalesced array is empty/incomplete.
-    [self.activeStroke appendPoint:[touch preciseLocationInView:self]];
+    [self appendStrokePoint:[touch preciseLocationInView:self]];
+}
+
+- (void)appendStrokePoint:(CGPoint)point {
+    CGPoint previous = self.activeStroke.lastPoint;
+    [self.activeStroke appendPoint:point];
+    if (!self.strokeCanAdvanceGuide || self.guideAdvanceTimer) return;
+    CGRect target = self.guideFocusRect;
+    if (!CLStrokeSegmentHitsRect(previous, point, target)) return;
+
+    self.guideAdvanceTimer = [NSTimer timerWithTimeInterval:1.0 repeats:NO block:^(NSTimer *timer) {
+        [self advanceGuide];
+        [self.triggeredGuideTargets addObject:[NSValue valueWithCGRect:target]];
+        [self.delegate drawingCanvas:self didAdvanceGuideFromRect:target];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.guideAdvanceTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
     [self appendSamplesForTouch:self.activeTouch event:event];
-    [self commitActiveStrokeAdvancingGuide:YES];
+    [self commitActiveStroke];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
     // Keep ink already drawn when a system gesture interrupts, without a synthetic tail.
-    [self commitActiveStrokeAdvancingGuide:NO];
+    if (self.strokeCanAdvanceGuide) [self cancelGuideAdvance];
+    [self commitActiveStroke];
 }
 
-- (void)commitActiveStrokeAdvancingGuide:(BOOL)allowsAdvancement {
-    BOOL hadActiveStroke = self.hasActiveStroke;
-    HandwritingGuideStep *armed = self.armedGuideStep;
-    self.armedGuideStep = nil;
-    if (self.activeStroke) {
-        [self.strokes addObject:self.activeStroke];
-        CLCanvasUndoAction *action = [[CLCanvasUndoAction alloc] init];
-        action.strokes = @[self.activeStroke];
-        [self.undoHistory addObject:action];
-    }
+- (void)commitActiveStroke {
+    if (!self.activeStroke) return;
+    [self.strokes addObject:self.activeStroke];
+    CLCanvasUndoAction *action = [[CLCanvasUndoAction alloc] init];
+    action.strokes = @[self.activeStroke];
+    [self.undoHistory addObject:action];
     self.activeStroke = nil;
     self.activeTouch = nil;
+    self.strokeCanAdvanceGuide = NO;
     [self setNeedsDisplay];
     [self updateAccessibilityState];
-    if (allowsAdvancement && armed && armed == self.currentGuideStep && !self.guideTargetTriggered && [self advanceGuide]) {
-        [self.triggeredGuideTargets addObject:[NSValue valueWithCGRect:armed.targetRect]];
-        [self.delegate drawingCanvas:self didAdvanceGuideFromRect:armed.targetRect];
-    }
-    if (hadActiveStroke) [self.delegate drawingCanvasDidFinishStroke:self];
+    [self.delegate drawingCanvasDidFinishStroke:self];
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window && self.activeStroke) [self commitActiveStrokeAdvancingGuide:NO];
+    if (!self.window) {
+        [self cancelGuideAdvance];
+        [self commitActiveStroke];
+    }
 }
 
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden && self.activeStroke) [self commitActiveStrokeAdvancingGuide:NO];
+    if (hidden) {
+        [self cancelGuideAdvance];
+        [self commitActiveStroke];
+    }
 }
 
 #pragma mark - Drawing and history
@@ -357,7 +383,8 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 }
 
 - (void)clearCanvas {
-    [self commitActiveStrokeAdvancingGuide:NO];
+    [self cancelGuideAdvance];
+    [self commitActiveStroke];
     if (self.strokes.count == 0) return;
     CLCanvasUndoAction *action = [[CLCanvasUndoAction alloc] init];
     action.restoresClear = YES;
@@ -369,7 +396,8 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 }
 
 - (void)undoLastStroke {
-    [self commitActiveStrokeAdvancingGuide:NO];
+    [self cancelGuideAdvance];
+    [self commitActiveStroke];
     CLCanvasUndoAction *action = self.undoHistory.lastObject;
     if (!action) return;
     if (action.restoresClear) {
@@ -385,7 +413,7 @@ static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對�
 - (void)resetCanvas {
     self.activeTouch = nil;
     self.activeStroke = nil;
-    self.armedGuideStep = nil;
+    [self cancelGuideAdvance];
     [self.triggeredGuideTargets removeAllObjects];
     [self.strokes removeAllObjects];
     [self.undoHistory removeAllObjects];

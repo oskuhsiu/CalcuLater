@@ -22,24 +22,10 @@
 #import "SoundManager.h"
 #import "SpeechManager.h"
 
-@interface CLWritingPaperScrollView : UIScrollView
-@property (nonatomic, weak) DrawingCanvasView *canvas;
-@end
-
-@implementation CLWritingPaperScrollView
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (gestureRecognizer == self.panGestureRecognizer) {
-        if (gestureRecognizer.numberOfTouches < 2) return NO;
-        [self.canvas cancelActiveStroke];
-    }
-    return [super gestureRecognizerShouldBegin:gestureRecognizer];
-}
-@end
-
 @interface CLWritingPaper : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, strong) DrawingCanvasView *canvas;
-@property (nonatomic, strong) CLWritingPaperScrollView *viewport;
+@property (nonatomic, strong) UIScrollView *viewport;
 @property (nonatomic) CGSize fittedViewportSize;
 @end
 
@@ -633,19 +619,17 @@
 - (CLWritingPaper *)writingPaperWithTitle:(NSString *)title {
     CLWritingPaper *paper = [[CLWritingPaper alloc] init];
     paper.title = title;
-    paper.viewport = [[CLWritingPaperScrollView alloc] initWithFrame:self.paperHost.bounds];
+    paper.viewport = [[UIScrollView alloc] initWithFrame:self.paperHost.bounds];
     paper.viewport.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     paper.viewport.accessibilityIdentifier = @"writing.paper.viewport";
     paper.viewport.delaysContentTouches = NO;
     paper.viewport.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    paper.viewport.panGestureRecognizer.minimumNumberOfTouches = 2;
-    paper.viewport.pinchGestureRecognizer.enabled = NO;
+    paper.viewport.scrollEnabled = NO;
     paper.viewport.delegate = self;
     paper.canvas = [[DrawingCanvasView alloc] initWithFrame:CGRectZero];
     paper.canvas.backgroundColor = UIColor.whiteColor;
     paper.canvas.delegate = self;
     paper.canvas.guideOptions = SettingsManager.sharedInstance.handwritingGuideOptions;
-    paper.viewport.canvas = paper.canvas;
     [paper.viewport addSubview:paper.canvas];
     return paper;
 }
@@ -672,6 +656,7 @@
     paper.viewport.minimumZoomScale = MIN(1, scale);
     paper.viewport.maximumZoomScale = MAX(1, scale);
     [paper.viewport setZoomScale:scale animated:NO];
+    paper.viewport.pinchGestureRecognizer.enabled = NO;
     paper.canvas.center = CGPointMake(size.width * scale * 0.5, size.height * scale * 0.5);
     paper.canvas.contentScaleFactor = self.traitCollection.displayScale * MAX(1, scale);
     [paper.canvas setNeedsDisplay];
@@ -730,7 +715,7 @@
         self.guideTarget.accessibilityValue = self.canvas.guidePrompt;
         self.guideTarget.accessibilityHint = !self.canvas.guideAdvancesOnTouch ? @"寫好後可自行對照答案"
             : self.canvas.guideTargetTriggered ? @"可繼續補寫，此框不會再次自動推進"
-            : @"在框內起筆，抬起後會進到下一個引導位置，抬起位置不限";
+            : @"筆跡碰到亮框後，1 秒就會進入下一步";
         [self.paperHost bringSubviewToFront:self.guideTarget];
     }
     BOOL reveal = [self writingTargetNeedsReveal];
@@ -743,13 +728,12 @@
     self.guideNext.alpha = self.guideNext.enabled ? 1 : 0.35;
 }
 - (void)publishWritingGuideAdvanceFromRect:(CGRect)previous automatically:(BOOL)automatically {
+    [self updateWritingGuide];
     if (self.canvas.hasActiveStroke) {
         self.pendingAutoGuideFocus = YES;
         self.previousAutoGuideTarget = previous;
-        [self updateWritingTargetAndNavigation];
         return;
     }
-    [self updateWritingGuide];
     if (!automatically) {
         [self revealWritingTarget];
     } else if (!self.canvas.guideCompleted && self.canvas.guideStepCount > 0) {
@@ -774,11 +758,6 @@
     if (!self.pendingAutoGuideFocus) return;
     self.pendingAutoGuideFocus = NO;
     [self publishWritingGuideAdvanceFromRect:self.previousAutoGuideTarget automatically:YES];
-}
-- (void)drawingCanvasDidCancelGuideAdvance:(DrawingCanvasView *)canvas {
-    if (canvas != self.canvas) return;
-    self.pendingAutoGuideFocus = NO;
-    [self updateWritingGuide];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView == self.activeWritingPaper.viewport) [self updateWritingTargetAndNavigation];
@@ -1430,6 +1409,7 @@
     }
     self.scroll.hidden = YES; self.tray.hidden = YES; self.helpButton.hidden = YES;
     if (self.writingMode) {
+        [self.activeWritingPaper.viewport removeFromSuperview];
         self.paperHost.hidden = YES;
         self.guideBar.hidden = YES;
         self.writingTools.hidden = YES;

@@ -63,12 +63,22 @@
     [self tapMenuItem:title];
     [[self.app coordinateWithNormalizedOffset:CGVectorMake(0.995, 0.18)] tap];
 }
+- (void)waitForGuideAdvanceFromValue:(NSString *)value expected:(BOOL)expected {
+    NSPredicate *advanced = [NSPredicate predicateWithFormat:@"value != %@", value];
+    XCTNSPredicateExpectation *advance = [[XCTNSPredicateExpectation alloc] initWithPredicate:advanced
+        object:self.app.staticTexts[@"writing.guide.prompt"]];
+    advance.inverted = !expected;
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[advance] timeout:expected ? 5 : 1.2], XCTWaiterResultCompleted);
+}
 - (void)touchCurrentGuideTarget {
     if ([self.app.buttons[@"writing.guide.next"].label isEqualToString:@"顯示目前書寫格"])
         [self.app.buttons[@"writing.guide.next"] tap];
     XCUIElement *target = self.app.otherElements[@"writing.guide.target"];
     XCTAssertTrue([target waitForExistenceWithTimeout:5]);
+    BOOL advances = [target.label isEqualToString:@"目前書寫區"];
+    NSString *value = self.app.staticTexts[@"writing.guide.prompt"].value;
     [[target coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+    [self waitForGuideAdvanceFromValue:value expected:advances];
 }
 - (void)openStory:(NSString *)scenario {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-CalcuLaterScenario", scenario]];
@@ -164,8 +174,10 @@
     XCUIElement *target = self.app.otherElements[@"writing.guide.target"];
     CGFloat portraitWidth = target.frame.size.width;
     NSString *initial = self.app.staticTexts[@"writing.guide.prompt"].label;
+    NSString *value = self.app.staticTexts[@"writing.guide.prompt"].value;
     [[target coordinateWithNormalizedOffset:CGVectorMake(0.3, 0.3)] pressForDuration:0.05
         thenDragToCoordinate:[target coordinateWithNormalizedOffset:CGVectorMake(0.7, 0.7)]];
+    [self waitForGuideAdvanceFromValue:value expected:YES];
     XCTAssertNotEqualObjects(self.app.staticTexts[@"writing.guide.prompt"].label, initial);
     [self.app.buttons[@"writing.guide.previous"] tap];
     XCTAssertEqualObjects(self.app.staticTexts[@"writing.guide.prompt"].label, initial);
@@ -307,37 +319,50 @@
     XCTAssertTrue([self.app.scrollViews[@"session.summary"] waitForExistenceWithTimeout:5]);
     XCTAssertTrue([self.app.staticTexts[@"session.results"].label containsString:@"對照做法 8 題"]);
 }
-- (void)testStrokeStartsInsideAndEndsAnywhereOnlyOncePerBox {
+- (void)testStrokeCrossesBoxAfterOutsideStartAndAdvancesOnlyOncePerBox {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-CalcuLaterScenario", @"writing-four-operations"]];
     [self openDrill];
     NSString *initial = self.app.staticTexts[@"writing.guide.prompt"].label;
     XCTAssertTrue([initial containsString:@"運算符號"]);
     XCUIElement *viewport = self.app.scrollViews[@"writing.paper.viewport"];
+    NSString *outsideValue = self.app.staticTexts[@"writing.guide.prompt"].value;
     [[viewport coordinateWithNormalizedOffset:CGVectorMake(0.08, 0.92)] tap];
+    [self waitForGuideAdvanceFromValue:outsideValue expected:NO];
     XCTAssertEqualObjects(self.app.staticTexts[@"writing.guide.prompt"].label, initial);
     XCTAssertEqualObjects(self.app.otherElements[@"scratchpad.canvas"].value, @"已畫 1 筆");
     CGRect original = self.app.otherElements[@"writing.guide.target"].frame;
-    XCUICoordinate *start = [self.app.otherElements[@"writing.guide.target"] coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)];
-    [start pressForDuration:0.1 thenDragToCoordinate:[viewport coordinateWithNormalizedOffset:CGVectorMake(0.9, 0.9)]];
+    CGPoint startPoint = CGPointMake(CGRectGetMinX(original) - 8, CGRectGetMidY(original));
+    CGPoint endPoint = CGPointMake(CGRectGetMaxX(original) + 8, CGRectGetMidY(original));
+    XCTAssertTrue(CGRectContainsPoint(viewport.frame, startPoint));
+    XCTAssertTrue(CGRectContainsPoint(viewport.frame, endPoint));
+    XCTAssertFalse(CGRectContainsPoint(original, startPoint));
+    XCTAssertFalse(CGRectContainsPoint(original, endPoint));
+    XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
+    XCUICoordinate *start = [origin coordinateWithOffset:CGVectorMake(startPoint.x, startPoint.y)];
+    XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(endPoint.x, endPoint.y)];
+    NSString *value = self.app.staticTexts[@"writing.guide.prompt"].value;
+    [start pressForDuration:0.05 thenDragToCoordinate:end];
+    [self waitForGuideAdvanceFromValue:value expected:YES];
     XCTAssertTrue([self.app.staticTexts[@"writing.guide.prompt"].label containsString:@"個位"]);
     XCTAssertEqualObjects(self.app.otherElements[@"scratchpad.canvas"].value, @"已畫 2 筆");
     NSString *units = self.app.staticTexts[@"writing.guide.prompt"].label;
     XCUICoordinate *oldBox = [[self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)]
         coordinateWithOffset:CGVectorMake(CGRectGetMidX(original), CGRectGetMidY(original))];
     [oldBox tap]; [oldBox tap];
+    [self waitForGuideAdvanceFromValue:self.app.staticTexts[@"writing.guide.prompt"].value expected:NO];
     XCTAssertEqualObjects(self.app.staticTexts[@"writing.guide.prompt"].label, units);
     XCTAssertEqualObjects(self.app.otherElements[@"scratchpad.canvas"].value, @"已畫 4 筆");
     [self touchCurrentGuideTarget];
     NSString *carry = self.app.staticTexts[@"writing.guide.prompt"].label;
     XCTAssertTrue([carry containsString:@"進位記號"]);
     XCTAssertTrue([carry containsString:@"十位"]);
-    [self capture:@"automatic-touch-up-carry"];
+    [self capture:@"automatic-delayed-carry"];
     [self touchCurrentGuideTarget];
     XCTAssertNotEqualObjects(self.app.staticTexts[@"writing.guide.prompt"].label, carry);
     XCTAssertFalse(self.app.buttons[@"session.next"].exists);
     XCTAssertTrue(self.app.buttons[@"writing.compare"].hittable);
 }
-- (void)testTouchUpCompletesWithoutRevealingTheAnswer {
+- (void)testDelayedGuideAdvanceCompletesWithoutRevealingTheAnswer {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-CalcuLaterScenario", @"writing-four-operations"]];
     [self openDrill];
     [self chooseGuideSetting:@"檢查"];
@@ -422,6 +447,35 @@
         [self.app.buttons[@"session.next"] tap];
     }
     XCTAssertTrue([self.app.scrollViews[@"session.summary"] waitForExistenceWithTimeout:5]);
+}
+- (void)testLongWritingPaperIgnoresPinchAndKeepsSingleFingerDrawing {
+    [self openStory:@"writing-relations"];
+    [self addPaper:@"除法" first:@"99999" second:@"1"];
+    [self chooseGuideSetting:@"全部關閉"];
+    XCUIElement *canvas = self.app.otherElements[@"scratchpad.canvas"];
+    XCUIElement *viewport = self.app.scrollViews[@"writing.paper.viewport"];
+    CGRect original = canvas.frame;
+    XCTAssertGreaterThan(original.size.height, viewport.frame.size.height);
+    for (NSNumber *scale in @[@0.75, @1.25]) {
+        [viewport pinchWithScale:scale.doubleValue velocity:scale.doubleValue < 1 ? -1 : 1];
+        XCTAssertTrue(CGRectEqualToRect(canvas.frame, original));
+    }
+    NSString *ink = canvas.value;
+    [self drawOnCanvas];
+    XCTAssertNotEqualObjects(canvas.value, ink);
+    XCTAssertTrue(CGRectEqualToRect(canvas.frame, original));
+    [self.app.buttons[@"writing.undo"] tap];
+    XCTAssertEqualObjects(canvas.value, ink);
+    [self chooseGuideSetting:@"全部開啟"];
+    CGFloat offset = CGRectGetMinY(viewport.frame) - CGRectGetMinY(canvas.frame);
+    for (NSUInteger step = 0; step < 30 && CGRectGetMinY(viewport.frame) - CGRectGetMinY(canvas.frame) <= offset + 1; step++) {
+        [self.app.buttons[@"writing.guide.next"] tap];
+    }
+    XCTAssertGreaterThan(CGRectGetMinY(viewport.frame) - CGRectGetMinY(canvas.frame), offset + 1);
+    CGRect visible = CGRectIntersection(self.app.otherElements[@"writing.guide.target"].frame, viewport.frame);
+    XCTAssertFalse(CGRectIsNull(visible));
+    XCTAssertGreaterThan(visible.size.height, 0);
+    [self capture:@"long-paper-fixed-gestures-and-guide-reveal"];
 }
 - (void)testStoryCalculationPapersKeepIndependentInkStepsAndUndo {
     [self openStory:@"writing-relations"];

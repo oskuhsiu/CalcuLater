@@ -10,7 +10,6 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol DrawingCanvasViewDelegate <NSObject>
 - (void)drawingCanvas:(DrawingCanvasView *)canvas didAdvanceGuideFromRect:(CGRect)previousTarget;
 - (void)drawingCanvasDidFinishStroke:(DrawingCanvasView *)canvas;
-- (void)drawingCanvasDidCancelGuideAdvance:(DrawingCanvasView *)canvas;
 @end
 
 /// A free-form scratchpad, not handwriting recognition or answer submission.
@@ -34,7 +33,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)configureGuideForProblem:(ArithmeticProblem *)problem wordProblem:(nullable WordProblem *)wordProblem minimumSize:(CGSize)minimumSize;
 - (void)configureGuideWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol minimumSize:(CGSize)minimumSize;
-- (void)cancelActiveStroke;
 - (BOOL)advanceGuide;
 - (BOOL)previousGuide;
 

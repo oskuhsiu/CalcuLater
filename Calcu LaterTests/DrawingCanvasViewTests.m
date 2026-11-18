@@ -2,6 +2,8 @@
 #import <XCTest/XCTest.h>
 #import <UIKit/UIKit.h>
 #import "DrawingCanvasView.h"
+#import "PracticeViewController.h"
+#import "SettingsManager.h"
 
 /// Minimal event samples exercise the canvas's public touch entry points without
 /// relying on UIKit's private UITouch initializer or synthesizing system events.
@@ -14,28 +16,32 @@
 - (CGPoint)preciseLocationInView:(UIView *)view { return self.point; }
 @end
 
+@interface CanvasTouchEvent : NSObject
+@property (nonatomic, copy) NSArray<UITouch *> *samples;
+- (NSArray<UITouch *> *)coalescedTouchesForTouch:(UITouch *)touch;
+@end
+@implementation CanvasTouchEvent
+- (NSArray<UITouch *> *)coalescedTouchesForTouch:(UITouch *)touch { return self.samples; }
+@end
+
 @interface CanvasGuideObserver : NSObject <DrawingCanvasViewDelegate>
 @property (nonatomic) NSUInteger advanceCount;
 @property (nonatomic) NSUInteger finishCount;
-@property (nonatomic) NSUInteger cancelCount;
 @property (nonatomic) BOOL activeWhenAdvanced;
 @property (nonatomic) BOOL activeWhenFinished;
-@property (nonatomic) BOOL activeWhenCancelled;
 @property (nonatomic) CGRect previousTarget;
+@property (nonatomic) NSTimeInterval advanceTime;
 @end
 @implementation CanvasGuideObserver
 - (void)drawingCanvas:(DrawingCanvasView *)canvas didAdvanceGuideFromRect:(CGRect)previousTarget {
     self.advanceCount++;
     self.activeWhenAdvanced = canvas.hasActiveStroke;
     self.previousTarget = previousTarget;
+    self.advanceTime = NSProcessInfo.processInfo.systemUptime;
 }
 - (void)drawingCanvasDidFinishStroke:(DrawingCanvasView *)canvas {
     self.finishCount++;
     self.activeWhenFinished = canvas.hasActiveStroke;
-}
-- (void)drawingCanvasDidCancelGuideAdvance:(DrawingCanvasView *)canvas {
-    self.cancelCount++;
-    self.activeWhenCancelled = canvas.hasActiveStroke;
 }
 @end
 
@@ -63,6 +69,14 @@
     CanvasTouchSample *touch = [self touchAt:point time:1];
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+}
+
+- (void)waitForInterval:(NSTimeInterval)interval {
+    XCTestExpectation *elapsed = [self expectationWithDescription:@"Run loop interval elapsed"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [elapsed fulfill];
+    });
+    [self waitForExpectations:@[elapsed] timeout:interval + 2];
 }
 
 - (void)testTapCreatesVisibleInkAndOneUndoableStroke {
@@ -298,21 +312,6 @@
     XCTAssertEqual(canvas.strokeCount, 0u);
 }
 
-- (void)testIntentionalPaperPanDropsOnlyItsUnfinishedStartStroke {
-    DrawingCanvasView *canvas = [self canvas];
-    [self drawTap:CGPointMake(20, 20) onCanvas:canvas];
-    CanvasTouchSample *touch = [self touchAt:CGPointMake(80, 80) time:2];
-    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
-    [canvas cancelActiveStroke];
-    [canvas touchesCancelled:[self touchSet:touch] withEvent:nil];
-    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
-    XCTAssertEqual(canvas.strokeCount, 1u);
-    [canvas undoLastStroke];
-    XCTAssertEqual(canvas.strokeCount, 0u);
-    XCTAssertFalse(canvas.canUndo);
-}
-
-
 - (void)testPartialProfileKeepsTheWorksheetWhenThisQuestionNeedsNoMatchingStep {
     DrawingCanvasView *canvas = [self canvas];
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:canvas.bounds.size];
@@ -343,7 +342,7 @@
 }
 
 
-- (void)testTouchDownArmsButOnlyTouchUpAdvancesOnceAfterInkCommits {
+- (void)testTargetContactAdvancesAfterOneSecondWhileTheStrokeRemainsActive {
     DrawingCanvasView *canvas = [self canvas];
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
     DrawingCanvasView *reference = [self canvas];
@@ -354,21 +353,31 @@
     canvas.delegate = observer;
     CGRect initialTarget = canvas.guideFocusRect;
     CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMidX(initialTarget), CGRectGetMidY(initialTarget)) time:1];
+    NSTimeInterval contactTime = NSProcessInfo.processInfo.systemUptime;
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
     XCTAssertTrue(canvas.hasActiveStroke);
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertEqual(observer.advanceCount, 0u);
     XCTAssertFalse(canvas.guideTargetTriggered);
-    touch.point = CGPointMake(CGRectGetMidX(nextTarget), CGRectGetMidY(nextTarget));
-    [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:0.7];
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertEqual(observer.advanceCount, 0u);
+    [self waitForInterval:0.4];
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    XCTAssertEqual(observer.advanceCount, 1u);
+    XCTAssertGreaterThanOrEqual(observer.advanceTime - contactTime, 0.99);
+    XCTAssertTrue(observer.activeWhenAdvanced);
+    XCTAssertTrue(canvas.hasActiveStroke);
+    XCTAssertTrue(CGRectEqualToRect(observer.previousTarget, initialTarget));
+    touch.point = CGPointMake(CGRectGetMidX(nextTarget), CGRectGetMidY(nextTarget));
+    [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:1.1];
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    XCTAssertEqual(observer.advanceCount, 1u);
     touch.point = CGPointMake(-30, -40);
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
     XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
     XCTAssertEqual(observer.advanceCount, 1u);
-    XCTAssertFalse(observer.activeWhenAdvanced);
-    XCTAssertTrue(CGRectEqualToRect(observer.previousTarget, initialTarget));
     XCTAssertEqual(observer.finishCount, 1u);
     XCTAssertFalse(observer.activeWhenFinished);
     XCTAssertFalse(canvas.hasActiveStroke);
@@ -378,14 +387,47 @@
     XCTAssertEqual(observer.finishCount, 1u);
 }
 
-- (void)testMovingIntoTheTargetDoesNotAdvanceAnOutsideStart {
+- (void)testWritingViewportKeepsGesturesDisabledAndUpdatesThePromptDuringAStroke {
+    SettingsManager *settings = SettingsManager.sharedInstance;
+    AnswerMode previousMode = settings.answerMode;
+    settings.answerMode = AnswerModeWriting;
+    PracticeViewController *controller = [[PracticeViewController alloc] init];
+    [controller loadViewIfNeeded];
+    settings.answerMode = previousMode;
+
+    DrawingCanvasView *canvas = [controller valueForKey:@"canvas"];
+    [canvas configureGuideWithNumber1:99999 number2:1 operator:@"÷" minimumSize:CGSizeZero];
+    canvas.guideOptions = HandwritingGuideOptionAll;
+    controller.view.frame = CGRectMake(0, 0, 390, 600);
+    [controller.view layoutIfNeeded];
+    UIScrollView *viewport = (UIScrollView *)canvas.superview;
+    XCTAssertGreaterThan(viewport.contentSize.height, viewport.bounds.size.height);
+    XCTAssertFalse(viewport.panGestureRecognizer.enabled);
+    XCTAssertFalse(viewport.pinchGestureRecognizer.enabled);
+
+    CGPoint offset = viewport.contentOffset;
+    CGRect target = canvas.guideFocusRect;
+    CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) time:1];
+    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:1.1];
+    UILabel *prompt = [controller valueForKey:@"guideLabel"];
+    XCTAssertEqual(canvas.guideStepIndex, 1u);
+    XCTAssertEqualObjects(prompt.text, canvas.guidePrompt);
+    XCTAssertTrue(CGPointEqualToPoint(viewport.contentOffset, offset));
+    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+}
+
+- (void)testMovingIntoTheTargetAdvancesOneSecondAfterFirstEntryEvenAfterRelease {
     DrawingCanvasView *canvas = [self canvas];
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CanvasTouchSample *touch = [self touchAt:CGPointMake(4, 4) time:1];
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:0.7];
+    XCTAssertEqual(observer.advanceCount, 0u);
     touch.point = CGPointMake(CGRectGetMidX(canvas.guideFocusRect), CGRectGetMidY(canvas.guideFocusRect));
+    NSTimeInterval contactTime = NSProcessInfo.processInfo.systemUptime;
     [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
@@ -393,6 +435,101 @@
     XCTAssertEqual(observer.advanceCount, 0u);
     XCTAssertEqual(observer.finishCount, 1u);
     XCTAssertEqual(canvas.strokeCount, 1u);
+    [self waitForInterval:0.7];
+    XCTAssertEqual(observer.advanceCount, 0u);
+    [self waitForInterval:0.4];
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    XCTAssertEqual(observer.advanceCount, 1u);
+    XCTAssertFalse(observer.activeWhenAdvanced);
+    XCTAssertGreaterThanOrEqual(observer.advanceTime - contactTime, 0.99);
+}
+
+- (void)testCrossingBetweenOutsideSamplesIsDetectedDuringMovementAndAtStrokeEnd {
+    for (NSUInteger variant = 0; variant < 2; variant++) {
+        DrawingCanvasView *canvas = [self canvas];
+        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        CGRect target = canvas.guideFocusRect;
+        CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMidY(target)) time:1];
+        [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+        touch.point = CGPointMake(CGRectGetMaxX(target) + 10, CGRectGetMidY(target));
+        if (variant == 0) [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+        [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+        XCTAssertEqualObjects(canvas.guideStepID, @"operator");
+        [self waitForInterval:1.1];
+        XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+        XCTAssertEqual(canvas.strokeCount, 1u);
+    }
+}
+
+- (void)testDiagonalPassingNearTheCornerDoesNotTriggerFromItsBoundingBox {
+    DrawingCanvasView *canvas = [self canvas];
+    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    CGRect target = canvas.guideFocusRect;
+    CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMinY(target) + 10) time:1];
+    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+    touch.point = CGPointMake(CGRectGetMinX(target) + 10, CGRectGetMinY(target) - 20);
+    [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:1.1];
+    XCTAssertEqualObjects(canvas.guideStepID, @"operator");
+    XCTAssertFalse(canvas.guideTargetTriggered);
+}
+
+- (void)testCoalescedSamplesCanEnterTheTargetWhenTheFinalPositionRemainsOutside {
+    DrawingCanvasView *canvas = [self canvas];
+    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    CGRect target = canvas.guideFocusRect;
+    CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMinY(target) - 10) time:1];
+    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+    CanvasTouchSample *inside = [self touchAt:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) time:2];
+    CanvasTouchEvent *event = [[CanvasTouchEvent alloc] init];
+    event.samples = @[(UITouch *)(id)inside];
+    touch.point = CGPointMake(CGRectGetMaxX(target) + 10, CGRectGetMinY(target) - 10);
+    [canvas touchesMoved:[self touchSet:touch] withEvent:(UIEvent *)(id)event];
+    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:1.1];
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    XCTAssertEqual(canvas.strokeCount, 1u);
+}
+
+- (void)testReenteringTheTargetDoesNotRestartTheOriginalDelay {
+    DrawingCanvasView *canvas = [self canvas];
+    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
+    canvas.delegate = observer;
+    CGRect target = canvas.guideFocusRect;
+    CGPoint center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    CanvasTouchSample *touch = [self touchAt:center time:1];
+    NSTimeInterval contactTime = NSProcessInfo.processInfo.systemUptime;
+    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
+    touch.point = CGPointMake(CGRectGetMaxX(target) + 10, CGRectGetMidY(target));
+    [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:0.6];
+    touch.point = center;
+    [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:0.5];
+    XCTAssertEqual(observer.advanceCount, 1u);
+    XCTAssertGreaterThanOrEqual(observer.advanceTime - contactTime, 0.99);
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+}
+
+- (void)testAdditionalStrokesInTheTargetKeepTheOriginalDeadline {
+    DrawingCanvasView *canvas = [self canvas];
+    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
+    canvas.delegate = observer;
+    CGRect target = canvas.guideFocusRect;
+    CGPoint center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    [self drawTap:center onCanvas:canvas];
+    [self waitForInterval:0.6];
+    [self drawTap:center onCanvas:canvas];
+    [self waitForInterval:0.5];
+    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
+    XCTAssertEqual(observer.advanceCount, 1u);
+    XCTAssertEqual(canvas.strokeCount, 2u);
+    [self waitForInterval:0.6];
+    XCTAssertEqual(observer.advanceCount, 1u);
 }
 
 - (void)testTapAndBoundaryHitsUseTheInitialTargetWithoutReadingInk {
@@ -406,6 +543,7 @@
             : CGPointMake(CGRectGetMaxX(target) + 0.25, CGRectGetMidY(target));
         BOOL expected = CGRectContainsPoint(target, point);
         [self drawTap:point onCanvas:canvas];
+        [self waitForInterval:1.1];
         XCTAssertEqualObjects(canvas.guideStepID, expected ? @"addition.column.0.result" : @"operator");
         XCTAssertEqual(canvas.strokeCount, 1u);
         XCTAssertFalse(canvas.hasActiveStroke);
@@ -427,6 +565,7 @@
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertEqual(observer.advanceCount, 0u);
     [canvas touchesEnded:[self touchSet:primary] withEvent:nil];
+    [self waitForInterval:1.1];
     XCTAssertEqual(observer.finishCount, 1u);
     XCTAssertEqual(canvas.strokeCount, 1u);
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
@@ -440,11 +579,13 @@
     CGRect target = canvas.guideFocusRect;
     CGPoint point = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
     [self drawTap:point onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
     XCTAssertTrue([canvas previousGuide]);
     XCTAssertTrue(canvas.guideTargetTriggered);
     XCTAssertTrue(canvas.guideAdvancesOnTouch);
     [self drawTap:point onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertEqual(observer.advanceCount, 1u);
     [canvas undoLastStroke];
@@ -457,6 +598,7 @@
     canvas.guideOptions = HandwritingGuideOptionAll;
     XCTAssertTrue(canvas.guideTargetTriggered);
     [self drawTap:point onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertEqual(observer.advanceCount, 1u);
     XCTAssertTrue([canvas advanceGuide]);
@@ -464,7 +606,7 @@
     XCTAssertFalse(canvas.guideTargetTriggered);
 }
 
-- (void)testLastWritingTouchUpCompletesAndRevisitedFrameNeedsManualNavigation {
+- (void)testLastWritingContactCompletesAfterTheDelayAndRevisitedFrameNeedsManualNavigation {
     DrawingCanvasView *canvas = [self canvas];
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
     canvas.guideOptions = HandwritingGuideOptionOperator;
@@ -477,6 +619,8 @@
     XCTAssertEqual(observer.advanceCount, 0u);
     touch.point = CGPointMake(0, 0);
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+    XCTAssertFalse(canvas.guideCompleted);
+    [self waitForInterval:1.1];
     XCTAssertTrue(canvas.guideCompleted);
     XCTAssertTrue(CGRectEqualToRect(canvas.guideFocusRect, CGRectZero));
     XCTAssertFalse(canvas.guideAdvancesOnTouch);
@@ -489,6 +633,7 @@
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertTrue(canvas.guideTargetTriggered);
     [self drawTap:CGPointMake(CGRectGetMidX(last), CGRectGetMidY(last)) onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertFalse(canvas.guideCompleted);
     XCTAssertEqual(observer.advanceCount, 1u);
     XCTAssertTrue([canvas advanceGuide]);
@@ -503,6 +648,7 @@
     canvas.delegate = observer;
     CGRect review = canvas.guideFocusRect;
     [self drawTap:CGPointMake(CGRectGetMidX(review), CGRectGetMidY(review)) onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"review");
     XCTAssertFalse(canvas.guideCompleted);
     XCTAssertFalse(canvas.guideAdvancesOnTouch);
@@ -523,6 +669,7 @@
     CGRect target = canvas.guideFocusRect;
     canvas.guideOptions = 0;
     [self drawTap:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertFalse(canvas.guideCompleted);
     canvas.guideOptions = HandwritingGuideOptionOperator;
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
@@ -546,33 +693,6 @@
     XCTAssertEqualObjects(canvas.guidePromptsForLayout.lastObject, @"引導完成，算好再對照。");
 }
 
-- (void)testPaperPanDropsOnlyTheUncommittedInkAndArm {
-    DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
-    CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
-    canvas.delegate = observer;
-    [self drawTap:CGPointMake(4, 4) onCanvas:canvas];
-    CGRect target = canvas.guideFocusRect;
-    CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) time:2];
-    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
-    XCTAssertEqualObjects(canvas.guideStepID, @"operator");
-    [canvas cancelActiveStroke];
-    XCTAssertEqualObjects(canvas.guideStepID, @"operator");
-    XCTAssertFalse(canvas.hasActiveStroke);
-    XCTAssertFalse(canvas.guideTargetTriggered);
-    XCTAssertEqual(canvas.strokeCount, 1u);
-    XCTAssertEqual(observer.advanceCount, 0u);
-    XCTAssertEqual(observer.cancelCount, 1u);
-    XCTAssertEqual(observer.finishCount, 1u);
-    XCTAssertFalse(observer.activeWhenCancelled);
-    [canvas touchesCancelled:[self touchSet:touch] withEvent:nil];
-    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
-    XCTAssertEqual(observer.finishCount, 1u);
-    [self drawTap:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) onCanvas:canvas];
-    XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
-    XCTAssertEqual(observer.advanceCount, 1u);
-}
-
 - (void)testSystemCancellationPreservesInkWithoutConsumingTheTarget {
     DrawingCanvasView *canvas = [self canvas];
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
@@ -582,12 +702,14 @@
     CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) time:1];
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
     [canvas touchesCancelled:[self touchSet:touch] withEvent:nil];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"operator");
     XCTAssertFalse(canvas.guideTargetTriggered);
     XCTAssertEqual(canvas.strokeCount, 1u);
     XCTAssertEqual(observer.advanceCount, 0u);
     XCTAssertEqual(observer.finishCount, 1u);
     [self drawTap:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
     XCTAssertEqual(observer.advanceCount, 1u);
     [canvas undoLastStroke];
@@ -595,7 +717,7 @@
     XCTAssertTrue(canvas.guideTargetTriggered);
 }
 
-- (void)testStepOrProfileChangesInvalidateTheArmedOriginalStep {
+- (void)testStepOrProfileChangesInvalidateThePendingOriginalStep {
     for (NSUInteger variant = 0; variant < 3; variant++) {
         DrawingCanvasView *canvas = [self canvas];
         [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
@@ -615,6 +737,7 @@
             canvas.guideOptions = HandwritingGuideOptionAll;
         }
         [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
+        [self waitForInterval:1.1];
         XCTAssertEqualObjects(canvas.guideStepID, variant == 2 ? @"addition.column.0.result" : @"operator");
         XCTAssertEqual(observer.advanceCount, variant == 2 ? 1u : 0u);
     }
@@ -626,18 +749,46 @@
     CGRect target = canvas.guideFocusRect;
     CGPoint point = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
     [self drawTap:point onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertTrue([canvas previousGuide]);
     XCTAssertTrue(canvas.guideTargetTriggered);
     [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
     XCTAssertFalse(canvas.guideTargetTriggered);
     XCTAssertEqual(canvas.strokeCount, 1u);
     [self drawTap:point onCanvas:canvas];
+    [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
     XCTAssertEqual(canvas.strokeCount, 2u);
     XCTAssertTrue([canvas previousGuide]);
     [canvas resetCanvas];
     XCTAssertFalse(canvas.guideTargetTriggered);
     XCTAssertEqual(canvas.strokeCount, 0u);
+}
+
+- (void)testCanvasChangesInvalidateAnAlreadyReleasedPendingAdvance {
+    for (NSUInteger variant = 0; variant < 6; variant++) {
+        DrawingCanvasView *canvas = [self canvas];
+        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
+        canvas.delegate = observer;
+        UIWindow *window = [[UIWindow alloc] initWithFrame:canvas.bounds];
+        [window addSubview:canvas];
+        CGRect target = canvas.guideFocusRect;
+        [self drawTap:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) onCanvas:canvas];
+        switch (variant) {
+            case 0: [canvas clearCanvas]; break;
+            case 1: [canvas undoLastStroke]; break;
+            case 2: [canvas resetCanvas]; break;
+            case 3: [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]; break;
+            case 4: canvas.hidden = YES; break;
+            case 5: [canvas removeFromSuperview]; break;
+        }
+        [self waitForInterval:1.1];
+        XCTAssertEqualObjects(canvas.guideStepID, @"operator", @"variant %lu", (unsigned long)variant);
+        XCTAssertEqual(observer.advanceCount, 0u, @"variant %lu", (unsigned long)variant);
+        XCTAssertFalse(canvas.guideTargetTriggered, @"variant %lu", (unsigned long)variant);
+        [canvas removeFromSuperview];
+    }
 }
 
 @end
