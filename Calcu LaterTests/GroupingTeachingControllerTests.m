@@ -78,8 +78,9 @@
     inForegroundScene:(BOOL)nativePresentation {
     GroupingStoryContext *context = [[GroupingStoryContext alloc] initWithMeaning:GroupingStoryMeaningShareEqually itemName:@"糖果" itemUnit:@"顆" groupName:@"個小朋友" answerUnit:@"顆"];
     WordProblem *story = [[WordProblem alloc] initWithStory:@"保留原來的完整故事。" templateID:@"focus-controller" grade:3 number1:total number2:divisor operator:@"÷" answer:total / divisor unit:@"顆"
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:total % divisor number3:0 operator2:nil intermediate:0
-        isFractionAnswer:NO answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:@"每輪每人只有一顆。"];
+        details:(WordProblemDetails){
+            .remainder = total % divisor, .groupingContext = context, .strategyText = @"每輪每人只有一顆。"
+        }];
     if (nativePresentation) {
         UIWindowScene *scene = nil;
         for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
@@ -106,7 +107,7 @@
     if (nativePresentation) [self.window makeKeyAndVisible]; else self.window.hidden = NO;
     host.view.frame = self.window.bounds;
     [host.view setNeedsLayout]; [host.view layoutIfNeeded];
-    self.controller = [[CLSpeechRecordingGroupingController alloc] initWithProblem:[story toArithmeticProblem] wordProblem:story];
+    self.controller = [CLSpeechRecordingGroupingController controllerForProblem:[story toArithmeticProblem] wordProblem:story];
     [host addChildViewController:self.controller];
     UIContentSizeCategory category = maximumText ? UIContentSizeCategoryAccessibilityExtraExtraExtraLarge : UIContentSizeCategoryLarge;
     [host setOverrideTraitCollection:[UITraitCollection traitCollectionWithPreferredContentSizeCategory:category]

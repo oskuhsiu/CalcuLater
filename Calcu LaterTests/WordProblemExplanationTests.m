@@ -12,10 +12,7 @@
     return [[WordProblem alloc] initWithStory:@"測試分裝故事" templateID:@"test_division" grade:3
                                      number1:dividend number2:divisor operator:@"÷"
                                       answer:dividend / divisor unit:unit
-                               missingAddend:NO missingSubtrahend:NO missingMinuend:NO
-                                   remainder:dividend % divisor
-                                     number3:0 operator2:nil intermediate:0
-                            isFractionAnswer:NO answerNumerator:0 answerDenominator:0];
+        details:(WordProblemDetails){.remainder = dividend % divisor}];
 }
 
 - (void)testRemainderExplanationReconstructsDividendAndKeepsAnswerUnitOnQuotient {
@@ -65,10 +62,9 @@
                                                          number2:missingMinuend ? 8 : 5
                                                         operator:missingMinuend ? @"+" : @"-"
                                                           answer:missingMinuend ? 13 : 8 unit:@"顆"
-                                                   missingAddend:kind == 0 missingSubtrahend:kind == 1
-                                                  missingMinuend:missingMinuend remainder:0
-                                                         number3:0 operator2:nil intermediate:0
-                                                isFractionAnswer:NO answerNumerator:0 answerDenominator:0];
+            details:(WordProblemDetails){
+                .missingAddend = kind == 0, .missingSubtrahend = kind == 1, .missingMinuend = missingMinuend
+            }];
         XCTAssertEqualObjects([problem equationTextRevealingAnswer:NO], hidden[kind]);
         XCTAssertEqualObjects([problem equationTextRevealingAnswer:YES], revealed[kind]);
         XCTAssertTrue([problem.workedExplanationText containsString:calculations[kind]]);
@@ -80,9 +76,7 @@
 - (void)testTwoStepExplanationRetainsIntermediateAndFinalAnswer {
     WordProblem *problem = [[WordProblem alloc] initWithStory:@"測試二步驟故事" templateID:@"test_two_step" grade:2
                                                      number1:30 number2:20 operator:@"+" answer:43 unit:@"元"
-                                              missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0
-                                                    number3:7 operator2:@"-" intermediate:50
-                                           isFractionAnswer:NO answerNumerator:0 answerDenominator:0];
+        details:(WordProblemDetails){.number3 = 7, .operator2 = @"-", .intermediate = 50}];
     XCTAssertEqualObjects(problem.workedExplanationText,
                           @"第一步：30 + 20 = 50\n第二步：50 − 7 = 43\n答案：43 元");
     XCTAssertEqualObjects([problem equationTextRevealingAnswer:NO], @"30 + 20 − 7 = ?");
@@ -94,9 +88,7 @@
 - (void)testFractionExplanationAndChocolateTemplateRequireEqualParts {
     WordProblem *problem = [[WordProblem alloc] initWithStory:@"測試分數故事" templateID:@"test_fraction" grade:3
                                                      number1:3 number2:8 operator:@"+" answer:0 unit:@""
-                                              missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0
-                                                    number3:0 operator2:nil intermediate:0
-                                           isFractionAnswer:YES answerNumerator:3 answerDenominator:8];
+        details:(WordProblemDetails){.isFractionAnswer = YES, .answerNumerator = 3, .answerDenominator = 8}];
     XCTAssertEqualObjects(problem.workedExplanationText, @"把整個平均分成 8 等份\n取其中 3 份，就是 3/8");
     XCTAssertEqualObjects([problem equationTextRevealingAnswer:NO], @"答案：?");
     XCTAssertEqualObjects([problem equationTextRevealingAnswer:YES], @"答案：3/8");

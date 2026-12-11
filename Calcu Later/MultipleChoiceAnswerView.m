@@ -6,52 +6,42 @@
 
 static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
 
+typedef NS_ENUM(NSUInteger, ChoiceState) {
+    ChoiceStateAnswering, ChoiceStateDisabled, ChoiceStateRevealed, ChoiceStateCorrect
+};
+
+@interface CLChoiceButton : ChildButton
+@property (nonatomic, strong) UILabel *feedback;
+@property (nonatomic, strong) UIColor *unansweredColor;
+@end
+
+@implementation CLChoiceButton
+@end
+
 @interface MultipleChoiceAnswerView ()
-@property (nonatomic, copy) NSArray<UIButton *> *choiceButtons;
-@property (nonatomic, copy) NSArray<UILabel *> *feedbackLabels;
-@property (nonatomic, copy) NSArray<NSString *> *choiceTitles;
-@property (nonatomic, copy, nullable) NSArray<NSNumber *> *currentChoices;
-@property (nonatomic, strong) NSMutableIndexSet *attemptedWrongIndexes;
+@property (nonatomic, copy) NSArray<CLChoiceButton *> *choiceButtons;
+@property (nonatomic) BOOL numericChoices;
+@property (nonatomic) NSUInteger attemptedWrongChoices;
 @property (nonatomic, assign) NSInteger correctChoiceIndex;
-@property (nonatomic, assign) BOOL configured;
-@property (nonatomic, assign) BOOL choicesLocked;
-@property (nonatomic, assign) BOOL feedbackInProgress;
-@property (nonatomic, assign) BOOL correctAnswerChosen;
-@property (nonatomic, assign) BOOL answerRevealed;
-@property (nonatomic, assign) NSUInteger feedbackGeneration;
-@property (nonatomic, copy, nullable) dispatch_block_t feedbackRelease;
+@property (nonatomic) ChoiceState choiceState;
+@property (nonatomic, strong, nullable) NSTimer *feedbackTimer;
 @end
 
 @implementation MultipleChoiceAnswerView
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) [self commonInit];
-    return self;
-}
-
-- (instancetype)initWithCoder:(NSCoder *)coder {
-    self = [super initWithCoder:coder];
-    if (self) [self commonInit];
-    return self;
-}
-
-- (void)commonInit {
+    if (!(self = [super initWithFrame:frame])) return nil;
     self.backgroundColor = UIColor.clearColor;
     self.isAccessibilityElement = NO;
     self.shouldGroupAccessibilityChildren = YES;
     self.correctChoiceIndex = NSNotFound;
-    self.choiceTitles = @[];
-    self.attemptedWrongIndexes = [NSMutableIndexSet indexSet];
-    NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSArray<UIColor *> *colors = @[ChildUI.pinkAccent, ChildUI.skyBlue, ChildUI.mintGreen, ChildUI.eggYolk];
+    NSMutableArray<CLChoiceButton *> *buttons = [NSMutableArray arrayWithCapacity:colors.count];
     for (NSInteger i = 0; i < 4; i++) {
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+        CLChoiceButton *button = [CLChoiceButton buttonWithTitle:@"" backgroundColor:ChildUI.creamBackground];
+        button.unansweredColor = colors[i];
         button.layer.cornerRadius = 24.0;
         button.layer.borderColor = ChildUI.brownText.CGColor;
-        [button setTitleColor:ChildUI.brownText forState:UIControlStateNormal];
-        [button setTitleColor:ChildUI.brownText forState:UIControlStateHighlighted];
-        [button setTitleColor:ChildUI.brownText forState:UIControlStateDisabled];
         button.titleLabel.font = [ChildUI scaledRoundedMonoFontOfSize:42.0 weight:UIFontWeightBold
                                                          textStyle:UIFontTextStyleLargeTitle maximumPointSize:52.0];
         button.titleLabel.adjustsFontForContentSizeCategory = YES;
@@ -61,11 +51,8 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
         button.tag = i;
         button.accessibilityIdentifier = [NSString stringWithFormat:@"answer.%ld", (long)i];
         button.accessibilityLanguage = @"zh-TW";
-        [ChildUI applySoftShadowOnLayer:button.layer];
         [button addTarget:self action:@selector(choiceTapped:) forControlEvents:UIControlEventTouchUpInside];
         [button addTarget:self action:@selector(touchDown:) forControlEvents:UIControlEventTouchDown];
-        [button addTarget:self action:@selector(touchCancelled:)
-          forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
 
         UILabel *feedback = [[UILabel alloc] init];
         feedback.font = [ChildUI scaledRoundedFontOfSize:14.0 weight:UIFontWeightSemibold
@@ -77,25 +64,22 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
         feedback.textAlignment = NSTextAlignmentCenter;
         feedback.isAccessibilityElement = NO;
         feedback.userInteractionEnabled = NO;
+        button.feedback = feedback;
         [button addSubview:feedback];
         [self addSubview:button];
         [buttons addObject:button];
-        [labels addObject:feedback];
     }
     self.choiceButtons = buttons;
-    self.feedbackLabels = labels;
-    [self updateChoiceAppearance];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(motionPreferenceChanged:)
-                                                 name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+    [self configureWithChoiceTitles:@[] correctIndex:NSNotFound];
+    return self;
 }
 
 - (void)dealloc {
-    if (_feedbackRelease) dispatch_block_cancel(_feedbackRelease);
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_feedbackTimer invalidate];
 }
 
 - (BOOL)isAcceptingAnswers {
-    return self.configured && !self.choicesLocked && !self.feedbackInProgress;
+    return self.correctChoiceIndex != NSNotFound && self.choiceState == ChoiceStateAnswering && !self.feedbackTimer;
 }
 
 - (void)layoutSubviews {
@@ -103,90 +87,90 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
     CGFloat gap = MIN(16.0, MAX(0.0, CGRectGetWidth(self.bounds) * 0.04));
     CGFloat width = MAX(0.0, (CGRectGetWidth(self.bounds) - gap) * 0.5);
     CGFloat height = MAX(0.0, (CGRectGetHeight(self.bounds) - gap) * 0.5);
-    for (NSInteger i = 0; i < 4; i++) {
-        UIButton *button = self.choiceButtons[i];
+    CGRect bounds = CGRectMake(0, 0, width, height);
+    CGRect feedback = CGRectMake(8, MAX(0.0, height - 27), MAX(0.0, width - 16), 22);
+    UIBezierPath *shadow = nil;
+    for (NSUInteger i = 0; i < self.choiceButtons.count; i++) {
+        CLChoiceButton *button = self.choiceButtons[i];
         // Bounds/center remain well-defined if the press animation is in flight.
-        button.bounds = CGRectMake(0, 0, width, height);
+        if (!CGRectEqualToRect(button.bounds, bounds) || !button.layer.shadowPath) {
+            if (!shadow) shadow = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:24];
+            button.bounds = bounds;
+            button.layer.shadowPath = shadow.CGPath;
+        }
         button.center = CGPointMake((i % 2) * (width + gap) + width * 0.5,
                                     (i / 2) * (height + gap) + height * 0.5);
-        self.feedbackLabels[i].frame = CGRectMake(8, MAX(0.0, height - 27), MAX(0.0, width - 16), 22);
-        button.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:button.bounds cornerRadius:24.0].CGPath;
+        button.feedback.frame = feedback;
     }
 }
 
 - (void)configureWithProblem:(ArithmeticProblem *)problem {
     NSArray<NSNumber *> *choices = problem ? [DistractorGenerator choicesForProblem:problem] : @[];
-    NSMutableArray<NSString *> *titles = [NSMutableArray array];
-    NSInteger correctIndex = NSNotFound;
-    for (NSUInteger i = 0; i < MIN(choices.count, 4); i++) {
-        [titles addObject:choices[i].stringValue];
-        if (choices[i].integerValue == problem.answer) correctIndex = (NSInteger)i;
-    }
-    [self configureWithChoiceTitles:titles correctIndex:correctIndex];
-    self.currentChoices = [choices subarrayWithRange:NSMakeRange(0, MIN(choices.count, 4))];
+    self.numericChoices = YES;
+    [self configureChoiceCount:choices.count correctIndex:[choices indexOfObject:@(problem.answer)]
+        titleAt:^NSString *(NSUInteger index) { return choices[index].stringValue; }];
 }
 
 - (void)configureWithChoiceTitles:(NSArray<NSString *> *)titles correctIndex:(NSInteger)correctIndex {
-    self.currentChoices = nil; // String-mode delegates receive the selected index, as before.
-    self.choiceTitles = [titles subarrayWithRange:NSMakeRange(0, MIN(titles.count, 4))];
-    BOOL validIndex = correctIndex >= 0 && correctIndex < (NSInteger)self.choiceTitles.count;
-    self.configured = validIndex && self.choiceTitles[correctIndex].length > 0;
-    self.correctChoiceIndex = self.configured ? correctIndex : NSNotFound;
+    self.numericChoices = NO;
+    [self configureChoiceCount:titles.count correctIndex:correctIndex titleAt:^NSString *(NSUInteger index) { return titles[index]; }];
+}
+
+- (void)configureChoiceCount:(NSUInteger)count correctIndex:(NSInteger)correctIndex
+                      titleAt:(NSString *(NS_NOESCAPE ^)(NSUInteger))titleAt {
+    self.correctChoiceIndex = NSNotFound;
+    for (NSUInteger i = 0; i < self.choiceButtons.count; i++) {
+        UIButton *button = self.choiceButtons[i];
+        NSString *title = i < count ? titleAt(i) : @"";
+        button.hidden = title.length == 0;
+        if (!button.hidden && (NSInteger)i == correctIndex) self.correctChoiceIndex = correctIndex;
+        button.isAccessibilityElement = !button.hidden;
+        [button setTitle:title forState:UIControlStateNormal];
+        NSString *spoken = self.numericChoices ? title : [self spokenChoiceTitle:title];
+        button.accessibilityLabel = [NSString stringWithFormat:@"選項 %lu，%@", (unsigned long)i + 1, spoken];
+    }
     [self reset];
 }
 
 - (void)reset {
-    [self invalidateFeedbackRelease];
-    self.choicesLocked = NO;
-    self.correctAnswerChosen = NO;
-    self.answerRevealed = NO;
-    [self.attemptedWrongIndexes removeAllIndexes];
-    [self restoreButtonTransforms];
-    [self updateChoiceAppearance];
+    self.choiceState = ChoiceStateAnswering;
+    self.attemptedWrongChoices = 0;
+    [self settleFeedbackPreservingCorrectAnimation:NO];
 }
 
 - (void)disableAllChoices {
-    [self invalidateFeedbackRelease];
-    self.choicesLocked = YES;
-    if (!self.correctAnswerChosen) [self restoreButtonTransforms];
-    [self updateChoiceAppearance];
+    if (self.choiceState == ChoiceStateAnswering) self.choiceState = ChoiceStateDisabled;
+    [self settleFeedbackPreservingCorrectAnimation:YES];
 }
 
 - (void)revealCorrectChoice {
-    if (!self.configured) return;
+    if (self.correctChoiceIndex == NSNotFound) return;
+    if (self.choiceState != ChoiceStateCorrect) self.choiceState = ChoiceStateRevealed;
     [self disableAllChoices];
-    self.answerRevealed = !self.correctAnswerChosen;
-    [self updateChoiceAppearance];
 }
 
 - (void)updateChoiceAppearance {
-    NSArray<UIColor *> *colors = @[ChildUI.pinkAccent, ChildUI.skyBlue, ChildUI.mintGreen, ChildUI.eggYolk];
+    BOOL revealed = self.choiceState == ChoiceStateRevealed;
+    BOOL accepting = self.isAcceptingAnswers;
     for (NSUInteger i = 0; i < self.choiceButtons.count; i++) {
-        UIButton *button = self.choiceButtons[i];
-        NSString *title = i < self.choiceTitles.count ? self.choiceTitles[i] : @"";
-        BOOL populated = title.length > 0;
-        BOOL wrong = [self.attemptedWrongIndexes containsIndex:i];
-        BOOL correct = (NSInteger)i == self.correctChoiceIndex && (self.correctAnswerChosen || self.answerRevealed);
-        button.hidden = !populated;
-        button.alpha = 1.0; // Disabled does not mean unreadable.
-        button.enabled = populated && self.isAcceptingAnswers && !wrong;
+        CLChoiceButton *button = self.choiceButtons[i];
+        BOOL wrong = (self.attemptedWrongChoices & (1u << i)) != 0;
+        BOOL correct = (NSInteger)i == self.correctChoiceIndex && (revealed || self.choiceState == ChoiceStateCorrect);
+        BOOL enabled = !button.hidden && accepting && !wrong;
+        if (button.enabled != enabled) button.enabled = enabled;
         button.selected = correct;
-        [button setTitle:title forState:UIControlStateNormal];
-        button.backgroundColor = correct ? ChildUI.correctGreen : (wrong ? ChildUI.wrongPink : colors[i]);
+        button.backgroundColor = correct ? ChildUI.correctGreen : wrong ? ChildUI.wrongPink : button.unansweredColor;
         button.layer.borderWidth = (correct || wrong) ? 2.5 : 0.0;
         NSString *feedback = @"";
-        NSString *value = self.choicesLocked ? @"未選擇" : @"尚未作答";
+        NSString *value = self.choiceState == ChoiceStateAnswering ? @"尚未作答" : @"未選擇";
         if (wrong) {
             feedback = @"↻ 再想一想";
             value = @"已試過，還不是答案";
         } else if (correct) {
-            feedback = self.answerRevealed ? @"✓ 正確答案" : @"✓ 答對了！";
-            value = self.answerRevealed ? @"正確答案" : @"答對了";
+            feedback = revealed ? @"✓ 正確答案" : @"✓ 答對了！";
+            value = revealed ? @"正確答案" : @"答對了";
         }
-        self.feedbackLabels[i].text = feedback;
-        button.isAccessibilityElement = populated;
-        button.accessibilityLabel = [NSString stringWithFormat:@"選項 %lu，%@", (unsigned long)i + 1,
-                                     [self spokenChoiceTitle:title]];
+        button.feedback.text = feedback;
         button.accessibilityValue = value;
         button.accessibilityHint = button.enabled ? @"點兩下選擇這個答案" : nil;
         button.accessibilityTraits = UIAccessibilityTraitButton
@@ -217,13 +201,11 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
 
     [self restoreButtonTransforms];
     BOOL correct = index == self.correctChoiceIndex;
-    NSInteger value = self.currentChoices ? self.currentChoices[index].integerValue : index;
+    NSInteger value = self.numericChoices ? button.currentTitle.integerValue : index;
     if (correct) {
-        self.correctAnswerChosen = YES;
-        self.choicesLocked = YES; // A reentrant/double tap cannot award a second answer.
+        self.choiceState = ChoiceStateCorrect;
     } else {
-        [self.attemptedWrongIndexes addIndex:(NSUInteger)index];
-        self.feedbackInProgress = YES;
+        self.attemptedWrongChoices |= 1u << index;
         [self scheduleFeedbackRelease];
     }
     [self updateChoiceAppearance];
@@ -233,25 +215,19 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
 }
 
 - (void)scheduleFeedbackRelease {
-    NSUInteger generation = self.feedbackGeneration;
     __weak typeof(self) weakSelf = self;
-    dispatch_block_t release = dispatch_block_create(0, ^{
+    self.feedbackTimer = [NSTimer timerWithTimeInterval:MCQWrongFeedbackDuration repeats:NO block:^(NSTimer *timer) {
         __strong typeof(weakSelf) self = weakSelf;
-        if (!self || self.feedbackGeneration != generation || self.choicesLocked) return;
-        self.feedbackRelease = nil;
-        self.feedbackInProgress = NO;
+        if (self.feedbackTimer != timer) return;
+        self.feedbackTimer = nil;
         [self updateChoiceAppearance];
-    });
-    self.feedbackRelease = release;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MCQWrongFeedbackDuration * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), release);
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.feedbackTimer forMode:NSRunLoopCommonModes];
 }
 
-- (void)invalidateFeedbackRelease {
-    self.feedbackGeneration++;
-    if (self.feedbackRelease) dispatch_block_cancel(self.feedbackRelease);
-    self.feedbackRelease = nil;
-    self.feedbackInProgress = NO;
+- (void)setFeedbackTimer:(NSTimer *)timer {
+    [_feedbackTimer invalidate];
+    _feedbackTimer = timer;
 }
 
 - (void)animateFeedbackForButton:(UIButton *)button correct:(BOOL)correct {
@@ -264,19 +240,7 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
 }
 
 - (void)touchDown:(UIButton *)button {
-    if (!self.isAcceptingAnswers || !button.enabled) return;
-    [[SoundManager sharedInstance] play:SoundEffectTap];
-    if (!ChildUI.motionEnabled) return;
-    [UIView animateWithDuration:0.10 delay:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        button.transform = CGAffineTransformMakeScale(0.96, 0.96);
-    } completion:nil];
-}
-
-- (void)touchCancelled:(UIButton *)button {
-    [button.layer removeAllAnimations];
-    button.transform = CGAffineTransformIdentity;
+    if (self.isAcceptingAnswers && button.enabled) [SoundManager.sharedInstance play:SoundEffectTap];
 }
 
 - (void)restoreButtonTransforms {
@@ -288,22 +252,18 @@ static const NSTimeInterval MCQWrongFeedbackDuration = 0.35;
 
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden) [self stopTransientFeedback];
+    if (hidden) [self settleFeedbackPreservingCorrectAnimation:NO];
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) [self stopTransientFeedback];
+    if (!self.window) [self settleFeedbackPreservingCorrectAnimation:NO];
 }
 
-- (void)stopTransientFeedback {
-    [self invalidateFeedbackRelease];
-    [self restoreButtonTransforms];
+- (void)settleFeedbackPreservingCorrectAnimation:(BOOL)preserve {
+    self.feedbackTimer = nil;
+    if (!preserve || self.choiceState != ChoiceStateCorrect) [self restoreButtonTransforms];
     [self updateChoiceAppearance];
-}
-
-- (void)motionPreferenceChanged:(NSNotification *)notification {
-    if (!ChildUI.motionEnabled) [self restoreButtonTransforms];
 }
 
 @end

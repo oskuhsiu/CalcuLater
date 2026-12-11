@@ -101,14 +101,11 @@
 // Fixed operands preserve reviewed metadata and semantic flags, but do not modify production domains.
 - (WordProblem *)problemWithID:(NSString *)templateID a:(NSInteger)a b:(NSInteger)b {
     WordProblemTemplate *source = [self templateWithID:templateID];
+    WordProblemTemplateDetails details = source.details;
+    details.minA = details.maxA = a;
+    details.minB = details.maxB = b;
     WordProblemTemplate *fixed = [[WordProblemTemplate alloc] initWithID:source.templateID grade:source.grade
-                                                              operator:source.operatorSymbol pattern:source.storyPattern unit:source.unit
-                                                                  minA:a maxA:a minB:b maxB:b
-                                                    requireAGreaterEqB:source.requireAGreaterEqualB requireDivisible:source.requireDivisible
-                                                         missingAddend:source.missingAddend missingSubtrahend:source.missingSubtrahend
-                                                        missingMinuend:source.missingMinuend requireRemainder:source.requireRemainder
-                                                             operator2:source.operator2 minC:source.minC maxC:source.maxC isFraction:source.isFraction
-                                                       groupingContext:source.groupingContext strategyPattern:source.strategyPattern];
+        operator:source.operatorSymbol pattern:source.storyPattern unit:source.unit details:details];
     return [self generatedProblem:fixed];
 }
 
@@ -127,27 +124,27 @@
         BOOL multiply = [t.operatorSymbol isEqualToString:@"×"];
         BOOL divide = [t.operatorSymbol isEqualToString:@"÷"];
         if (!multiply && !divide) {
-            XCTAssertNil(t.groupingContext, @"%@ is not a grouping route", t.templateID);
+            XCTAssertNil(t.details.groupingContext, @"%@ is not a grouping route", t.templateID);
             continue;
         }
         XCTAssertFalse([seen containsObject:t.templateID]);
         [seen addObject:t.templateID];
         XCTAssertTrue([expected containsObject:t.templateID], @"Unreviewed ×/÷ route: %@", t.templateID);
         if (![expected containsObject:t.templateID]) continue;
-        XCTAssertGreaterThan(t.strategyPattern.length, 0u, @"%@ needs role-aware text", t.templateID);
-        XCTAssertFalse(t.isFraction || t.missingAddend || t.missingSubtrahend || t.missingMinuend);
-        XCTAssertNil(t.operator2);
-        NSArray<NSNumber *> *actualBounds = @[@(t.minA), @(t.maxA), @(t.minB), @(t.maxB)];
+        XCTAssertGreaterThan(t.details.strategyPattern.length, 0u, @"%@ needs role-aware text", t.templateID);
+        XCTAssertFalse(t.details.isFraction || t.details.missingAddend || t.details.missingSubtrahend || t.details.missingMinuend);
+        XCTAssertNil(t.details.operator2);
+        NSArray<NSNumber *> *actualBounds = @[@(t.details.minA), @(t.details.maxA), @(t.details.minB), @(t.details.maxB)];
         if (multiply) {
-            XCTAssertFalse(t.requireDivisible || t.requireRemainder);
+            XCTAssertFalse(t.details.requireDivisible || t.details.requireRemainder);
             if (t.grade == 2) grade2Multiply++; else if (t.grade == 3) grade3Multiply++;
         } else {
-            XCTAssertNotEqual(t.requireDivisible, t.requireRemainder);
-            if (t.requireRemainder) remainderDivision++; else exactDivision++;
+            XCTAssertNotEqual(t.details.requireDivisible, t.details.requireRemainder);
+            if (t.details.requireRemainder) remainderDivision++; else exactDivision++;
         }
         NSArray *record = grouping[t.templateID];
         if (record) {
-            GroupingStoryContext *context = t.groupingContext;
+            GroupingStoryContext *context = t.details.groupingContext;
             XCTAssertNotNil(context, @"%@", t.templateID);
             XCTAssertEqual(context.meaning, [record[0] integerValue]);
             XCTAssertEqualObjects(context.itemName, record[1]);
@@ -170,7 +167,7 @@
                 XCTAssertEqualObjects(context.answerUnit, context.groupName);
             }
         } else {
-            XCTAssertNil(t.groupingContext, @"Text-only story acquired object counters: %@", t.templateID);
+            XCTAssertNil(t.details.groupingContext, @"Text-only story acquired object counters: %@", t.templateID);
             XCTAssertEqualObjects(actualBounds, textOnly[t.templateID]);
         }
     }
@@ -189,17 +186,17 @@
     for (NSString *templateID in [self groupingInventory]) {
         WordProblemTemplate *t = [self templateWithID:templateID];
         NSUInteger valid = 0, eligible = 0;
-        for (NSInteger a = t.minA; a <= t.maxA; a++) {
-            for (NSInteger b = t.minB; b <= t.maxB; b++) {
+        for (NSInteger a = t.details.minA; a <= t.details.maxA; a++) {
+            for (NSInteger b = t.details.minB; b <= t.details.maxB; b++) {
                 NSInteger groupSize, groupCount, total, remainder = 0;
-                if (t.groupingContext.meaning == GroupingStoryMeaningBuildEqualGroups) {
+                if (t.details.groupingContext.meaning == GroupingStoryMeaningBuildEqualGroups) {
                     groupSize = a; groupCount = b; total = a * b;
                 } else {
                     if (b <= 0 || a / b < 1) continue;
                     remainder = a % b;
-                    if (t.requireDivisible && remainder != 0) continue;
-                    if (t.requireRemainder && remainder == 0) continue;
-                    BOOL share = t.groupingContext.meaning == GroupingStoryMeaningShareEqually;
+                    if (t.details.requireDivisible && remainder != 0) continue;
+                    if (t.details.requireRemainder && remainder == 0) continue;
+                    BOOL share = t.details.groupingContext.meaning == GroupingStoryMeaningShareEqually;
                     groupSize = share ? a / b : b;
                     groupCount = share ? b : a / b;
                     total = a;
@@ -228,16 +225,16 @@
         XCTAssertNotNil(p, @"%@", templateID);
         XCTAssertEqualObjects(p.templateID, templateID);
         XCTAssertEqualObjects(p.unit, t.unit);
-        if (t.groupingContext) {
+        if (t.details.groupingContext) {
             XCTAssertNotNil(p.groupingContext);
-            XCTAssertNotEqual(p.groupingContext, t.groupingContext);
-            XCTAssertEqual(p.groupingContext.meaning, t.groupingContext.meaning);
-            XCTAssertEqualObjects(p.groupingContext.itemName, t.groupingContext.itemName);
-            XCTAssertEqualObjects(p.groupingContext.itemUnit, t.groupingContext.itemUnit);
-            XCTAssertEqualObjects(p.groupingContext.groupName, t.groupingContext.groupName);
-            XCTAssertEqualObjects(p.groupingContext.answerUnit, t.groupingContext.answerUnit);
+            XCTAssertNotEqual(p.groupingContext, t.details.groupingContext);
+            XCTAssertEqual(p.groupingContext.meaning, t.details.groupingContext.meaning);
+            XCTAssertEqualObjects(p.groupingContext.itemName, t.details.groupingContext.itemName);
+            XCTAssertEqualObjects(p.groupingContext.itemUnit, t.details.groupingContext.itemUnit);
+            XCTAssertEqualObjects(p.groupingContext.groupName, t.details.groupingContext.groupName);
+            XCTAssertEqualObjects(p.groupingContext.answerUnit, t.details.groupingContext.answerUnit);
         } else XCTAssertNil(p.groupingContext);
-        NSString *strategy = [t.strategyPattern stringByReplacingOccurrencesOfString:@"{a}"
+        NSString *strategy = [t.details.strategyPattern stringByReplacingOccurrencesOfString:@"{a}"
                                                                           withString:[NSString stringWithFormat:@"%ld", (long)p.number1]];
         strategy = [strategy stringByReplacingOccurrencesOfString:@"{b}" withString:[NSString stringWithFormat:@"%ld", (long)p.number2]];
         strategy = [strategy stringByReplacingOccurrencesOfString:@"{c}" withString:[NSString stringWithFormat:@"%ld", (long)p.number3]];
@@ -261,16 +258,12 @@
                                                       number1:23 number2:4 operator:@"÷" answer:5 unit:@"包"];
     WordProblem *fullForm = [[WordProblem alloc] initWithStory:story templateID:@"g3_rem_pack" grade:3
                                                      number1:23 number2:4 operator:@"÷" answer:5 unit:@"包"
-                                              missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:3
-                                                    number3:0 operator2:nil intermediate:0 isFractionAnswer:NO
-                                            answerNumerator:0 answerDenominator:0];
+        details:(WordProblemDetails){.remainder = 3}];
     WordProblemTemplate *custom = [[WordProblemTemplate alloc] initWithID:@"g3_rem_pack" grade:3 operator:@"÷"
-                                                                pattern:story unit:@"包" minA:23 maxA:23 minB:4 maxB:4
-                                                  requireAGreaterEqB:NO requireDivisible:NO missingAddend:NO
-                                                  missingSubtrahend:NO missingMinuend:NO requireRemainder:YES
-                                                          operator2:nil minC:0 maxC:0 isFraction:NO];
-    XCTAssertNil(custom.groupingContext);
-    XCTAssertNil(custom.strategyPattern);
+                                                                pattern:story unit:@"包"
+        details:(WordProblemTemplateDetails){.minA = 23, .maxA = 23, .minB = 4, .maxB = 4, .requireRemainder = YES}];
+    XCTAssertNil(custom.details.groupingContext);
+    XCTAssertNil(custom.details.strategyPattern);
     NSArray<WordProblem *> *problems = @[shortForm, fullForm, [self generatedProblem:custom]];
     for (WordProblem *p in problems) {
         XCTAssertNil(p.groupingContext);
@@ -305,23 +298,21 @@
 
 - (void)testProblemAndTemplateCopyStrategyStringsWithoutPublicMutation {
     NSMutableString *strategy = [@"每 4 顆裝一包，數一數能裝成幾包。" mutableCopy];
-    GroupingStoryContext *context = [self templateWithID:@"g3_rem_pack"].groupingContext;
+    GroupingStoryContext *context = [self templateWithID:@"g3_rem_pack"].details.groupingContext;
     WordProblem *p = [[WordProblem alloc] initWithStory:@"測試" templateID:@"custom" grade:3
                                               number1:23 number2:4 operator:@"÷" answer:5 unit:@"包"
-                                       missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:3
-                                             number3:0 operator2:nil intermediate:0 isFractionAnswer:NO
-                                     answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:strategy];
+        details:(WordProblemDetails){.remainder = 3, .groupingContext = context, .strategyText = strategy}];
     WordProblemTemplate *t = [[WordProblemTemplate alloc] initWithID:@"custom" grade:3 operator:@"÷"
-                                                            pattern:@"測試" unit:@"包" minA:23 maxA:23 minB:4 maxB:4
-                                              requireAGreaterEqB:NO requireDivisible:NO missingAddend:NO
-                                              missingSubtrahend:NO missingMinuend:NO requireRemainder:YES
-                                                      operator2:nil minC:0 maxC:0 isFraction:NO
-                                               groupingContext:context strategyPattern:strategy];
+                                                            pattern:@"測試" unit:@"包"
+        details:(WordProblemTemplateDetails){
+            .minA = 23, .maxA = 23, .minB = 4, .maxB = 4, .requireRemainder = YES, .groupingContext = context,
+            .strategyPattern = strategy
+        }];
     [strategy setString:@"不應改變已建立的提示"];
     XCTAssertEqualObjects(p.strategyHintText, @"每 4 顆裝一包，數一數能裝成幾包。");
-    XCTAssertEqualObjects(t.strategyPattern, p.strategyText);
+    XCTAssertEqualObjects(t.details.strategyPattern, p.strategyText);
     XCTAssertNotEqual(p.groupingContext, context);
-    XCTAssertNotEqual(t.groupingContext, context);
+    XCTAssertNotEqual(t.details.groupingContext, context);
 }
 
 - (void)testBothPreviouslyAmbiguousDivisionStoriesExplicitlyRequireEqualGroups {
@@ -346,7 +337,7 @@
                                          @"g3_mul_kg_g", @"g3_mul_l_ml", @"g3_mul_km_m", @"g3_mul_dozen"];
     for (NSString *templateID in conversions) {
         WordProblemTemplate *t = [self templateWithID:templateID];
-        WordProblem *p = [self problemWithID:templateID a:t.minA b:t.minB];
+        WordProblem *p = [self problemWithID:templateID a:t.details.minA b:t.details.minB];
         XCTAssertNil(p.groupingContext);
         NSString *repeat = [NSString stringWithFormat:@"累加 %ld 次", (long)p.number1];
         XCTAssertTrue([p.strategyHintText containsString:repeat]);

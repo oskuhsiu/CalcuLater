@@ -4,6 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 /// A full-height, scrollable teaching surface. It never advances the exercise.
 @interface ExplanationViewController : UIViewController
+@property (nonatomic) BOOL introductoryExample;
 #if DEBUG
 /// Optional observation only. The owner must not retain itself through this callback.
 @property (nonatomic, copy, nullable) void (^helpPresentationObservation)(ExplanationViewController *controller, NSString *event);

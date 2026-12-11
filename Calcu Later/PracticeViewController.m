@@ -11,6 +11,7 @@
 #import "MultipleChoiceAnswerView.h"
 #import "DistractorGenerator.h"
 #import "DrawingCanvasView.h"
+#import "HandwritingGuide.h"
 #import "ExplanationViewController.h"
 #import "VerticalTeachingViewController.h"
 #import "GroupingTeachingViewController.h"
@@ -21,15 +22,103 @@
 #import "SettingsManager.h"
 #import "SoundManager.h"
 #import "SpeechManager.h"
+#import "TeachingBoardDrawing.h"
 
-@interface CLWritingPaper : NSObject
-@property (nonatomic, copy) NSString *title;
-@property (nonatomic, strong) DrawingCanvasView *canvas;
-@property (nonatomic, strong) UIScrollView *viewport;
+static UILabel *PracticeLabel(CGFloat size, UIFontWeight weight, NSString *identifier) {
+    UIFont *font = [ChildUI scaledRoundedFontOfSize:size weight:weight textStyle:UIFontTextStyleBody maximumPointSize:size * 1.5];
+    UILabel *label = [ChildWrappingLabel labelWithFont:font text:nil];
+    label.accessibilityIdentifier = identifier;
+    return label;
+}
+
+static UIMenu *PracticeInlineMenu(NSArray<UIMenuElement *> *items) {
+    return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items];
+}
+
+static CGFloat WritingControlWidth(CGSize viewport) {
+    return viewport.width < 700 || viewport.height < 500 ? 44 : 88;
+}
+
+@interface CLWritingPaper : UIScrollView
+@property (nonatomic, copy, readonly) NSString *title;
+@property (nonatomic, strong, readonly) DrawingCanvasView *canvas;
 @property (nonatomic) CGSize fittedViewportSize;
+@property (nonatomic, readonly) CGRect guideRect;
+@property (nonatomic, readonly) BOOL showsGuideTarget;
+@property (nonatomic, readonly) BOOL needsGuideReveal;
+- (instancetype)initWithTitle:(NSString *)title frame:(CGRect)frame;
+- (void)fitCanvas;
+- (void)revealGuideFrom:(CGRect)previous animated:(BOOL)animated;
 @end
 
 @implementation CLWritingPaper
+
+- (instancetype)initWithTitle:(NSString *)title frame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _title = [title copy];
+        _canvas = [[DrawingCanvasView alloc] initWithFrame:CGRectZero];
+        _canvas.backgroundColor = UIColor.whiteColor;
+        _canvas.guideOptions = SettingsManager.sharedInstance.handwritingGuideOptions;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.accessibilityIdentifier = @"writing.paper.viewport";
+        self.delaysContentTouches = NO;
+        self.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        self.scrollEnabled = NO;
+        [self addSubview:_canvas];
+    }
+    return self;
+}
+
+- (BOOL)showsGuideTarget { return self.canvas.guideStepCount > 0 && !self.canvas.guideCompleted; }
+- (CGRect)guideRect { return [self.canvas convertRect:self.canvas.guideFocusRect toView:self]; }
+- (BOOL)needsGuideReveal {
+    if (!self.showsGuideTarget) return NO;
+    CGRect target = self.guideRect, visible = CGRectIntersection(self.bounds, target);
+    return CGRectIsNull(visible) || visible.size.width < MIN(44, target.size.width) || visible.size.height < MIN(40, target.size.height);
+}
+
+- (void)revealGuideFrom:(CGRect)previous animated:(BOOL)animated {
+    if (!self.showsGuideTarget) return;
+    CGRect target = self.guideRect;
+    BOOL preservesPrevious = !CGRectIsNull(previous);
+    if (preservesPrevious) target = CGRectUnion(target, [self.canvas convertRect:previous toView:self]);
+    target = CGRectInset(target, -12, -12);
+    if (!preservesPrevious || (target.size.width <= self.bounds.size.width && target.size.height <= self.bounds.size.height)) {
+        [self scrollRectToVisible:target animated:animated];
+    }
+}
+
+- (void)fitCanvas {
+    CGSize viewport = self.bounds.size;
+    if (viewport.width <= 0 || viewport.height <= 0 || self.canvas.hasActiveStroke
+        || CGSizeEqualToSize(viewport, self.fittedViewportSize)) {
+        return;
+    }
+    CGSize page = self.canvas.paperSize;
+    CGFloat widthScale = viewport.width / page.width;
+    CGFloat heightScale = viewport.height / page.height;
+    CGFloat scale = MIN(widthScale, MAX(44.0 / 56.0, heightScale));
+    CGFloat previousScale = self.zoomScale;
+    CGPoint origin = self.contentOffset;
+    CGSize retained = self.canvas.canUndo ? self.canvas.bounds.size : CGSizeZero;
+    CGSize size = CGSizeMake(MAX(retained.width, MAX(page.width, viewport.width / scale)),
+        MAX(retained.height, MAX(page.height, viewport.height / scale)));
+    self.canvas.bounds = (CGRect){CGPointZero, size};
+    self.minimumZoomScale = MIN(1, scale);
+    self.maximumZoomScale = MAX(1, scale);
+    [self setZoomScale:scale animated:NO];
+    self.pinchGestureRecognizer.enabled = NO;
+    self.canvas.center = CGPointMake(size.width * scale * 0.5, size.height * scale * 0.5);
+    self.canvas.contentScaleFactor = self.traitCollection.displayScale * MAX(1, scale);
+    [self.canvas setNeedsDisplay];
+    self.contentSize = CGSizeMake(size.width * scale, size.height * scale);
+    self.contentOffset = CGPointMake(MAX(0, MIN(origin.x * scale / previousScale, self.contentSize.width - viewport.width)),
+        MAX(0, MIN(origin.y * scale / previousScale, self.contentSize.height - viewport.height)));
+    self.fittedViewportSize = viewport;
+    [self revealGuideFrom:CGRectNull animated:NO];
+}
+
 @end
 
 @interface PracticeViewController () <MultipleChoiceAnswerViewDelegate, LessonIntroViewDelegate, DrawingCanvasViewDelegate, UIScrollViewDelegate>
@@ -38,48 +127,36 @@
 @property (nonatomic) NSInteger grade;
 @property (nonatomic, copy) NSString *prefix;
 @property (nonatomic, strong) PracticeSession *session;
+@property (nonatomic, strong) WordProblem *wordProblem;
+@property (nonatomic, strong) ArithmeticProblem *preparedProblem;
 @property (nonatomic) BOOL reviewRun;
 @property (nonatomic) BOOL writingMode;
 @property (nonatomic) BOOL equationRevealed;
-@property (nonatomic) BOOL showingSummary;
+@property (nonatomic, readonly) BOOL showingSummary;
 @property (nonatomic) NSInteger correctStreak;
 @property (nonatomic, strong) UIView *toolbar;
-@property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *progressLabel;
 @property (nonatomic, strong) ChildButton *helpButton;
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UIStackView *questionStack;
 @property (nonatomic, strong) UILabel *detailLabel;
-@property (nonatomic, strong) UILabel *problemLabel;
 @property (nonatomic, strong) UILabel *storyLabel;
 @property (nonatomic, strong) UILabel *equationLabel;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIProgressView *progress;
-@property (nonatomic, strong) UIStackView *storyActions;
 @property (nonatomic, strong) ChildButton *equationButton;
-@property (nonatomic, strong) UIView *mascotHost;
 @property (nonatomic, strong) MascotView *mascot;
-@property (nonatomic, strong) DrawingCanvasView *canvas;
+@property (nonatomic, readonly) DrawingCanvasView *canvas;
+@property (nonatomic, strong) UIStackView *workspace;
 @property (nonatomic, strong) UIView *paperHost;
 @property (nonatomic, strong) UIView *guideTarget;
-@property (nonatomic) BOOL pendingAutoGuideFocus;
-@property (nonatomic) CGRect previousAutoGuideTarget;
+@property (nonatomic) CGRect pendingGuideFocus;
 @property (nonatomic, strong) ChildButton *paperButton;
-@property (nonatomic, strong) UIButton *writingSpeakButton;
+@property (nonatomic, strong) UIStackView *paperTools;
 @property (nonatomic, strong) NSMutableArray<CLWritingPaper *> *writingPapers;
 @property (nonatomic, strong) CLWritingPaper *activeWritingPaper;
-@property (nonatomic, strong) UIAlertController *writingSetupAlert;
-@property (nonatomic, strong) NSNumber *writingNumber1;
-@property (nonatomic, strong) NSNumber *writingNumber2;
-@property (nonatomic, copy) NSString *writingSetupOperation;
-@property (nonatomic, strong) UIAlertAction *writingStartAction;
 @property (nonatomic, strong) UIStackView *writingTools;
-@property (nonatomic, strong) ChildButton *writingClear;
-@property (nonatomic, strong) ChildButton *writingUndo;
-@property (nonatomic, strong) NSLayoutConstraint *writingToolsWidth;
-@property (nonatomic, strong) NSLayoutConstraint *writingPaperWidth;
-@property (nonatomic) BOOL writingControlsConfigured;
-@property (nonatomic) BOOL compactWritingControls;
+@property (nonatomic, strong) NSLayoutConstraint *writingControlWidth;
 @property (nonatomic, strong) UIView *guideBar;
 @property (nonatomic, strong) UILabel *guideLabel;
 @property (nonatomic, strong) UIScrollView *guidePromptScroll;
@@ -87,28 +164,28 @@
 @property (nonatomic, copy) NSArray<UIAction *> *guideOptionActions;
 @property (nonatomic, strong) UIButton *guidePrevious;
 @property (nonatomic, strong) UIButton *guideNext;
-@property (nonatomic, strong) NSLayoutConstraint *writingQuestionHeight;
+@property (nonatomic) BOOL writingGuideCanAdvance;
+@property (nonatomic, strong) NSLayoutConstraint *writingQuestionLimit;
 @property (nonatomic, strong) NSLayoutConstraint *writingGuideHeight;
-@property (nonatomic, strong) UIView *tray;
+@property (nonatomic, copy) NSArray<NSString *> *measuredGuidePrompts;
+@property (nonatomic, strong) UIFont *measuredGuideFont;
+@property (nonatomic) CGFloat measuredGuideWidth;
+@property (nonatomic, strong) UILayoutGuide *answerTray;
 @property (nonatomic, strong) MultipleChoiceAnswerView *mcq;
-@property (nonatomic, strong) UIStackView *feedback;
 @property (nonatomic, strong) UIScrollView *feedbackScroll;
 @property (nonatomic, strong) UILabel *feedbackTitle;
 @property (nonatomic, strong) UILabel *feedbackDetail;
 @property (nonatomic, strong) ChildButton *nextButton;
-@property (nonatomic, strong) ChildButton *reviewButton;
-@property (nonatomic, strong) ChildButton *checkWritingButton;
+@property (nonatomic) NSInteger writtenMistake;
+@property (nonatomic, copy) NSString *writtenMistakeHint;
 @property (nonatomic, strong) LessonIntroView *intro;
+@property (nonatomic) BOOL showedMultiplicationExample;
 @property (nonatomic, strong) UIScrollView *summaryScroll;
-@property (nonatomic, strong) NSArray<NSLayoutConstraint *> *verticalConstraints;
-@property (nonatomic, strong) NSArray<NSLayoutConstraint *> *wideConstraints;
+@property (nonatomic, strong) NSLayoutConstraint *wideTrayWidth;
 @property (nonatomic, strong) NSLayoutConstraint *trayHeight;
-@property (nonatomic) BOOL wideLayout;
 #if DEBUG
-@property (nonatomic) BOOL helpPresentationDiagnosticsEnabled;
 @property (nonatomic, strong) NSMutableArray<NSString *> *helpPresentationEvents;
 @property (nonatomic) NSUInteger helpPresentationSequence;
-@property (nonatomic) NSUInteger helpPresentationDroppedEvents;
 @property (nonatomic, weak) ExplanationViewController *helpDiagnosticExplanation;
 #endif
 @end
@@ -126,349 +203,229 @@
     return self;
 }
 
-- (UILabel *)labelWithSize:(CGFloat)size weight:(UIFontWeight)weight {
-    UILabel *label = [[ChildWrappingLabel alloc] init];
-    label.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
-        scaledFontForFont:[ChildUI roundedFontOfSize:size weight:weight] maximumPointSize:size * 1.5];
-    label.adjustsFontForContentSizeCategory = YES;
-    label.textColor = ChildUI.brownText;
-    label.numberOfLines = 0;
-    return label;
-}
-- (ChildButton *)button:(NSString *)title color:(UIColor *)color action:(SEL)action {
-    ChildButton *button = [ChildButton buttonWithTitle:title backgroundColor:color];
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    NSLayoutConstraint *height = [button.heightAnchor constraintGreaterThanOrEqualToConstant:self.writingMode ? 44 : 60];
-    height.priority = 999; // A hidden arranged subview must be allowed to collapse.
-    height.active = YES;
+- (ChildButton *)button:(NSString *)title color:(UIColor *)color action:(SEL)action identifier:(NSString *)identifier {
+    ChildButton *button = [ChildButton buttonWithTitle:title backgroundColor:color identifier:identifier target:self action:action];
+    if (action) {
+        ChildConstraintWithPriority([button.heightAnchor constraintGreaterThanOrEqualToConstant:self.writingMode ? 44 : 60], 999).active = YES;
+    } else button.showsMenuAsPrimaryAction = YES;
     return button;
 }
-- (UIStackView *)verticalStack {
-    UIStackView *stack = [[UIStackView alloc] init];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 16;
-    return stack;
+
+- (void)addQuestionLabelsTo:(UIStackView *)stack {
+    BOOL story = self.kind == PracticeKindStory;
+    CGFloat size = story ? (self.writingMode ? 16 : 27) : (self.writingMode ? 18 : 48);
+    UIFontWeight weight = (story || self.writingMode) ? UIFontWeightSemibold : UIFontWeightBold;
+    self.equationLabel = PracticeLabel(size, weight, story ? @"story.equation" : [self.prefix stringByAppendingString:@".problem"]);
+    if (story) {
+        self.storyLabel = PracticeLabel(self.writingMode ? 16 : 23, UIFontWeightMedium, @"story.text");
+        [stack addArrangedSubview:self.storyLabel];
+        self.equationLabel.hidden = YES;
+    } else {
+        self.equationLabel.font = [ChildUI scaledRoundedMonoFontOfSize:size weight:weight
+            textStyle:UIFontTextStyleBody maximumPointSize:self.writingMode ? 24 : 60];
+        if (!self.writingMode) {
+            self.equationLabel.textAlignment = NSTextAlignmentCenter;
+            self.equationLabel.adjustsFontSizeToFitWidth = YES;
+            self.equationLabel.minimumScaleFactor = 0.7;
+        }
+    }
+    [stack addArrangedSubview:self.equationLabel];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.writingMode = self.kind != PracticeKindLesson && SettingsManager.sharedInstance.answerMode == AnswerModeWriting;
     [DecorativeBackgroundView installInViewController:self
         theme:self.kind == PracticeKindDrill ? BackgroundThemeDrill : BackgroundThemeLessons];
-    [self setupInterface];
+    [self setupToolbar];
+    BOOL startsWithDemo = self.lesson && self.lesson.kind != LessonKindMultiplication && !self.lesson.usesWrittenMultiplication;
+    if (!startsWithDemo) [self setupWorkspace];
     if (self.writingMode) [self.view layoutIfNeeded];
 #if DEBUG
-    self.helpPresentationDiagnosticsEnabled = [NSProcessInfo.processInfo.arguments
-        containsObject:@"-CalcuLaterHelpPresentationDiagnostics"];
-    if (self.helpPresentationDiagnosticsEnabled) {
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-CalcuLaterHelpPresentationDiagnostics"]) {
         self.helpPresentationEvents = [NSMutableArray array];
         [self recordHelpPresentationEvent:@"armed" destination:nil];
     }
 #endif
+    if (startsWithDemo) [self showIntro];
     [self beginNewRun];
-    if (self.lesson && self.lesson.kind != LessonKindMultiplication) [self showIntro];
 }
 
-- (void)setupInterface {
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.toolbar = [[UIView alloc] init];
-    self.toolbar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.toolbar];
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setImage:[UIImage systemImageNamed:@"chevron.backward"] forState:UIControlStateNormal];
-    if (self.kind != PracticeKindLesson) {
-        [close setImage:nil forState:UIControlStateNormal];
+- (UIButton *)symbolButton:(NSString *)symbol label:(NSString *)label identifier:(NSString *)identifier action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    if (symbol) [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.tintColor = ChildUI.brownText;
+    button.accessibilityLabel = label;
+    button.accessibilityIdentifier = identifier;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)setupToolbar {
+    BOOL lesson = self.kind == PracticeKindLesson;
+    UIButton *close = [self symbolButton:lesson ? @"chevron.backward" : nil label:@"先休息，離開練習"
+                             identifier:[self.prefix stringByAppendingString:@".close"] action:@selector(closeTapped)];
+    if (!lesson) {
         [close setTitle:@"休息" forState:UIControlStateNormal];
         close.titleLabel.font = [ChildUI roundedFontOfSize:self.writingMode ? 17 : 20 weight:UIFontWeightSemibold];
     }
-    [close setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:23 weight:UIImageSymbolWeightBold] forImageInState:UIControlStateNormal];
-    close.tintColor = ChildUI.brownText;
+    [close setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:23 weight:UIImageSymbolWeightBold]
+                              forImageInState:UIControlStateNormal];
     close.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.8];
     close.layer.cornerRadius = self.writingMode ? 12 : 20;
-    close.accessibilityLabel = @"先休息，離開練習";
-    close.accessibilityIdentifier = [self.prefix stringByAppendingString:@".close"];
-    close.translatesAutoresizingMaskIntoConstraints = NO;
-    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.toolbar addSubview:close];
-    self.titleLabel = [self labelWithSize:23 weight:UIFontWeightBold];
-    self.titleLabel.text = self.kind == PracticeKindLesson ? @"學一學" : self.kind == PracticeKindStory ? @"想一想" : @"練一練";
-    self.titleLabel.accessibilityTraits |= UIAccessibilityTraitHeader;
-    self.titleLabel.hidden = self.writingMode;
-    self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.toolbar addSubview:self.titleLabel];
-    self.helpButton = [self button:@"看怎麼算" color:ChildUI.lavender action:@selector(helpTapped)];
+    self.helpButton = [self button:@"看怎麼算" color:ChildUI.lavender action:@selector(helpTapped) identifier:nil];
     self.helpButton.titleLabel.font = [ChildUI roundedFontOfSize:self.writingMode ? 17 : 18 weight:UIFontWeightSemibold];
-    self.helpButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.toolbar addSubview:self.helpButton];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.toolbar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:self.writingMode ? 2 : 6],
-        [self.toolbar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:self.writingMode ? 8 : 16],
-        [self.toolbar.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:self.writingMode ? -8 : -16],
-        [self.toolbar.heightAnchor constraintEqualToConstant:self.writingMode ? 44 : 60],
-        [close.leadingAnchor constraintEqualToAnchor:self.toolbar.leadingAnchor],
-        [close.centerYAnchor constraintEqualToAnchor:self.toolbar.centerYAnchor],
-        [close.widthAnchor constraintEqualToConstant:56], [close.heightAnchor constraintEqualToConstant:self.writingMode ? 44 : 60],
-        [self.helpButton.centerYAnchor constraintEqualToAnchor:self.toolbar.centerYAnchor],
-        [self.helpButton.widthAnchor constraintEqualToConstant:self.writingMode ? 104 : 116],
-    ]];
-
+    NSArray<UIView *> *items;
     if (self.writingMode) {
         self.helpButton.layer.cornerRadius = 12;
         self.helpButton.layer.shadowOpacity = 0;
-        [NSLayoutConstraint activateConstraints:@[
-            [self.helpButton.leadingAnchor constraintEqualToAnchor:close.trailingAnchor constant:8],
-            [self.helpButton.heightAnchor constraintEqualToConstant:44],
-        ]];
-        [self setupWritingWorkspace];
-        return;
+        [self.helpButton.heightAnchor constraintEqualToConstant:44].active = YES;
+        items = @[close, self.helpButton, [[UIView alloc] init]];
+    } else {
+        UILabel *title = PracticeLabel(23, UIFontWeightBold, nil);
+        title.text = lesson ? @"學一學" : self.kind == PracticeKindStory ? @"想一想" : @"練一練";
+        title.accessibilityTraits |= UIAccessibilityTraitHeader;
+        items = @[close, title, self.helpButton];
     }
-
+    UIStackView *bar = ChildStack(items, UILayoutConstraintAxisHorizontal, self.writingMode ? 4 : 8);
+    bar.alignment = UIStackViewAlignmentCenter;
+    [bar setCustomSpacing:self.writingMode ? 8 : 12 afterView:close];
+    if (self.writingMode && self.kind == PracticeKindStory) {
+        UIButton *speak = [self symbolButton:@"speaker.wave.2.fill" label:@"再讀一次題目"
+                                 identifier:@"story.speak" action:@selector(speakQuestion)];
+        self.paperButton = [self button:@"" color:ChildUI.lavender action:NULL identifier:@"writing.paper"];
+        self.paperButton.menu = [self writingPaperMenu];
+        self.paperTools = ChildStack(@[speak, self.paperButton], UILayoutConstraintAxisHorizontal, 4);
+        [bar addArrangedSubview:self.paperTools];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.paperTools.heightAnchor constraintEqualToConstant:44],
+            [speak.widthAnchor constraintEqualToConstant:44],
+        ]];
+    }
+    self.toolbar = bar;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:bar];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    CGFloat inset = self.writingMode ? 8 : 16;
+    CGFloat height = self.writingMode ? 44 : 60;
     [NSLayoutConstraint activateConstraints:@[
-        [self.helpButton.trailingAnchor constraintEqualToAnchor:self.toolbar.trailingAnchor],
-        [self.titleLabel.leadingAnchor constraintEqualToAnchor:close.trailingAnchor constant:12],
-        [self.titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.helpButton.leadingAnchor constant:-8],
-        [self.titleLabel.centerYAnchor constraintEqualToAnchor:self.toolbar.centerYAnchor],
+        [bar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:self.writingMode ? 2 : 6],
+        [bar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:inset],
+        [bar.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-inset],
+        [bar.heightAnchor constraintEqualToConstant:height],
+        [close.widthAnchor constraintEqualToConstant:56],
+        [close.heightAnchor constraintEqualToConstant:height],
+        ChildConstraintWithPriority([self.helpButton.widthAnchor constraintEqualToConstant:self.writingMode ? 104 : 116], 999),
     ]];
+}
 
-    self.scroll = [[UIScrollView alloc] init];
-    self.scroll.delaysContentTouches = NO;
-    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.scroll.alwaysBounceVertical = YES;
-    self.scroll.accessibilityIdentifier = @"practice.content";
-    [self.view addSubview:self.scroll];
-    self.questionStack = [self verticalStack];
-    self.questionStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.scroll addSubview:self.questionStack];
-    NSLayoutConstraint *columnWidth = [self.questionStack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-8];
-    columnWidth.priority = 999;
-    [NSLayoutConstraint activateConstraints:@[
-        [self.scroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor],
-        [self.questionStack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:8],
-        [self.questionStack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-16],
-        [self.questionStack.centerXAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.centerXAnchor],
-        [self.questionStack.widthAnchor constraintLessThanOrEqualToConstant:680], columnWidth,
-        [self.questionStack.widthAnchor constraintLessThanOrEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-8],
-    ]];
-    self.progressLabel = [self labelWithSize:17 weight:UIFontWeightSemibold];
-    self.progressLabel.accessibilityIdentifier = @"session.progress";
-    [self.questionStack addArrangedSubview:self.progressLabel];
+- (void)setupWorkspace {
+    [self setupQuestionScroll];
+    self.workspace = self.writingMode ? [self buildWritingWorkspace] : [self buildChoiceWorkspace];
+    NSDirectionalEdgeInsets insets = self.writingMode ? NSDirectionalEdgeInsetsMake(4, 8, 4, 8) : NSDirectionalEdgeInsetsZero;
+    ChildMountView(self.workspace, self.view, self.toolbar.bottomAnchor, self.view.safeAreaLayoutGuide, insets);
+    [self.paperButton.widthAnchor constraintEqualToAnchor:self.nextButton.widthAnchor].active = YES;
+}
+
+- (UIStackView *)buildChoiceWorkspace {
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     self.progress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.progress.progressTintColor = ChildUI.calmGreen;
     self.progress.trackTintColor = [ChildUI.mintGreen colorWithAlphaComponent:0.3];
     self.progress.accessibilityElementsHidden = YES;
-    NSLayoutConstraint *progressHeight = [self.progress.heightAnchor constraintEqualToConstant:8];
-    progressHeight.priority = 999;
-    progressHeight.active = YES;
+    ChildConstraintWithPriority([self.progress.heightAnchor constraintEqualToConstant:8], 999).active = YES;
     [self.questionStack addArrangedSubview:self.progress];
-    self.detailLabel = [self labelWithSize:19 weight:UIFontWeightSemibold];
+    self.detailLabel = PracticeLabel(19, UIFontWeightSemibold, nil);
     [self.questionStack addArrangedSubview:self.detailLabel];
 
-    UIView *card = [[UIView alloc] init];
+    UIStackView *card = ChildStack(@[], UILayoutConstraintAxisVertical, 16);
     card.backgroundColor = UIColor.whiteColor;
     card.layer.cornerRadius = 28;
-    [ChildUI applySoftShadowOnLayer:card.layer];
-    UIStackView *questionContent = [self verticalStack];
-    questionContent.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:questionContent];
-    [NSLayoutConstraint activateConstraints:@[
-        [questionContent.topAnchor constraintEqualToAnchor:card.topAnchor constant:20],
-        [questionContent.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-20],
-        [questionContent.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
-        [questionContent.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
-    ]];
-    self.problemLabel = [self labelWithSize:48 weight:UIFontWeightBold];
-    self.problemLabel.font = [ChildUI roundedMonoFontOfSize:48 weight:UIFontWeightBold];
-    self.problemLabel.textAlignment = NSTextAlignmentCenter;
-    self.problemLabel.adjustsFontSizeToFitWidth = YES;
-    self.problemLabel.minimumScaleFactor = 0.7;
-    self.problemLabel.accessibilityIdentifier = [self.prefix stringByAppendingString:@".problem"];
-    [questionContent addArrangedSubview:self.problemLabel];
-    self.storyLabel = [self labelWithSize:23 weight:UIFontWeightMedium];
-    self.storyLabel.accessibilityIdentifier = @"story.text";
-    self.storyLabel.hidden = self.kind != PracticeKindStory;
-    self.problemLabel.hidden = self.kind == PracticeKindStory;
-    [questionContent addArrangedSubview:self.storyLabel];
-    self.equationLabel = [self labelWithSize:27 weight:UIFontWeightSemibold];
-    self.equationLabel.accessibilityIdentifier = @"story.equation";
-    self.equationLabel.hidden = YES;
-    [questionContent addArrangedSubview:self.equationLabel];
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 1;
+    card.layer.borderColor = [ChildUI.brownText colorWithAlphaComponent:0.10].CGColor;
+    card.layoutMarginsRelativeArrangement = YES;
+    card.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(20, 20, 20, 20);
+    [self addQuestionLabelsTo:card];
     [self.questionStack addArrangedSubview:card];
 
-    self.storyActions = [[UIStackView alloc] init];
-    self.storyActions.axis = UILayoutConstraintAxisHorizontal;
-    self.storyActions.distribution = UIStackViewDistributionFillEqually;
-    self.storyActions.spacing = 12;
-    ChildButton *speak = [self button:@"讀題目" color:ChildUI.skyBlue action:@selector(speakQuestion)];
-    speak.accessibilityLabel = @"再讀一次題目";
-    self.equationButton = [self button:@"🧮 看算式" color:ChildUI.lavender action:@selector(revealEquation)];
-    self.equationButton.titleLabel.font = [ChildUI roundedFontOfSize:19 weight:UIFontWeightSemibold];
-    [self.storyActions addArrangedSubview:speak];
-    [self.storyActions addArrangedSubview:self.equationButton];
-    self.storyActions.hidden = self.kind != PracticeKindStory;
-    [self.questionStack addArrangedSubview:self.storyActions];
-    self.statusLabel = [self labelWithSize:20 weight:UIFontWeightSemibold];
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    self.statusLabel.accessibilityIdentifier = self.kind == PracticeKindDrill ? @"practice.streak" : @"session.feedback";
-    [self.questionStack addArrangedSubview:self.statusLabel];
+    if (self.kind == PracticeKindStory) {
+        ChildButton *speak = [self button:@"讀題目" color:ChildUI.skyBlue action:@selector(speakQuestion) identifier:@"story.speak"];
+        speak.accessibilityLabel = @"再讀一次題目";
+        self.equationButton = [self button:@"🧮 看算式" color:ChildUI.lavender action:@selector(revealEquation) identifier:nil];
+        self.equationButton.titleLabel.font = [ChildUI roundedFontOfSize:19 weight:UIFontWeightSemibold];
+        UIStackView *actions = ChildStack(@[speak, self.equationButton], UILayoutConstraintAxisHorizontal, 12);
+        actions.distribution = UIStackViewDistributionFillEqually;
+        [self.questionStack addArrangedSubview:actions];
+    }
+    self.statusLabel = PracticeLabel(20, UIFontWeightSemibold, self.kind == PracticeKindDrill ? @"practice.streak" : @"session.feedback");
+    UIStackView *encouragement = ChildStack(@[self.statusLabel], UILayoutConstraintAxisHorizontal, 12);
+    encouragement.alignment = UIStackViewAlignmentCenter;
+    if (SettingsManager.sharedInstance.mascotEnabled) {
+        self.mascot = [[MascotView alloc] initWithVariant:MascotVariantPortrait];
+        [encouragement insertArrangedSubview:self.mascot atIndex:0];
+        [self.mascot.widthAnchor constraintEqualToConstant:56].active = YES;
+        [self.mascot.heightAnchor constraintEqualToAnchor:self.mascot.widthAnchor].active = YES;
+    }
+    [self.questionStack addArrangedSubview:encouragement];
 
-    self.mascotHost = [[UIView alloc] init];
-    NSLayoutConstraint *mascotHeight = [self.mascotHost.heightAnchor constraintEqualToConstant:132];
-    mascotHeight.priority = 999;
-    mascotHeight.active = YES;
-    self.mascot = [[MascotView alloc] initWithVariant:MascotVariantPortrait];
-    self.mascot.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.mascotHost addSubview:self.mascot];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.mascot.centerXAnchor constraintEqualToAnchor:self.mascotHost.centerXAnchor],
-        [self.mascot.centerYAnchor constraintEqualToAnchor:self.mascotHost.centerYAnchor],
-        [self.mascot.widthAnchor constraintEqualToConstant:124],
-        [self.mascot.heightAnchor constraintEqualToConstant:124],
-    ]];
-    self.mascotHost.hidden = self.writingMode || !SettingsManager.sharedInstance.mascotEnabled;
-    [self.questionStack addArrangedSubview:self.mascotHost];
-
-    self.tray = [[UIView alloc] init];
-    self.tray.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.tray];
+    UIView *slot = [[UIView alloc] init];
+    UILayoutGuide *tray = self.answerTray = [[UILayoutGuide alloc] init];
+    [slot addLayoutGuide:tray];
     self.mcq = [[MultipleChoiceAnswerView alloc] initWithFrame:CGRectZero];
     self.mcq.delegate = self;
     self.mcq.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.tray addSubview:self.mcq];
-    NSLayoutConstraint *choiceHeight = [self.mcq.heightAnchor constraintEqualToAnchor:self.tray.heightAnchor];
-    choiceHeight.priority = UILayoutPriorityDefaultHigh;
+    [slot addSubview:self.mcq];
+    self.trayHeight = [slot.heightAnchor constraintEqualToConstant:264];
+    self.wideTrayWidth = [slot.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.44 constant:-24];
+    UIStackView *body = ChildStack(@[self.scroll, slot], UILayoutConstraintAxisVertical, 12);
+    body.layoutMarginsRelativeArrangement = YES;
+    body.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 12, 16);
     [NSLayoutConstraint activateConstraints:@[
-        [self.mcq.leadingAnchor constraintEqualToAnchor:self.tray.leadingAnchor],
-        [self.mcq.trailingAnchor constraintEqualToAnchor:self.tray.trailingAnchor],
-        [self.mcq.centerYAnchor constraintEqualToAnchor:self.tray.centerYAnchor],
-        [self.mcq.heightAnchor constraintLessThanOrEqualToConstant:320], choiceHeight,
+        [tray.topAnchor constraintEqualToAnchor:slot.topAnchor], [tray.bottomAnchor constraintEqualToAnchor:slot.bottomAnchor],
+        [tray.centerXAnchor constraintEqualToAnchor:slot.centerXAnchor], [tray.widthAnchor constraintLessThanOrEqualToConstant:640],
+        ChildConstraintWithPriority([tray.widthAnchor constraintEqualToAnchor:slot.widthAnchor], UILayoutPriorityDefaultHigh), self.trayHeight,
+        [self.mcq.leadingAnchor constraintEqualToAnchor:tray.leadingAnchor], [self.mcq.trailingAnchor constraintEqualToAnchor:tray.trailingAnchor],
+        [self.mcq.centerYAnchor constraintEqualToAnchor:tray.centerYAnchor], [self.mcq.heightAnchor constraintLessThanOrEqualToConstant:320],
+        ChildConstraintWithPriority([self.mcq.heightAnchor constraintEqualToAnchor:tray.heightAnchor], UILayoutPriorityDefaultHigh),
     ]];
-    self.feedback = [self verticalStack];
-    self.feedback.spacing = 10;
-    self.feedback.translatesAutoresizingMaskIntoConstraints = NO;
-    self.feedbackTitle = [self labelWithSize:27 weight:UIFontWeightBold];
-    self.feedbackTitle.textAlignment = NSTextAlignmentCenter;
-    self.feedbackDetail = [self labelWithSize:18 weight:UIFontWeightMedium];
-    self.feedbackDetail.textAlignment = NSTextAlignmentCenter;
-    self.nextButton = [self button:@"下一題" color:ChildUI.mintGreen action:@selector(nextTapped)];
-    self.nextButton.accessibilityIdentifier = @"session.next";
-    self.reviewButton = [self button:@"再看做法" color:ChildUI.lavender action:@selector(helpTapped)];
-    [self.feedback addArrangedSubview:self.feedbackTitle];
-    [self.feedback addArrangedSubview:self.feedbackDetail];
-    [self.feedback addArrangedSubview:self.nextButton];
-    [self.feedback addArrangedSubview:self.reviewButton];
-    self.feedbackScroll = [[UIScrollView alloc] init];
-    self.feedbackScroll.accessibilityIdentifier = @"practice.feedback";
-    self.feedbackScroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.feedbackScroll.alwaysBounceVertical = YES;
-    [self.tray addSubview:self.feedbackScroll];
-    [self.feedbackScroll addSubview:self.feedback];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.feedbackScroll.leadingAnchor constraintEqualToAnchor:self.tray.leadingAnchor],
-        [self.feedbackScroll.trailingAnchor constraintEqualToAnchor:self.tray.trailingAnchor],
-        [self.feedbackScroll.topAnchor constraintEqualToAnchor:self.tray.topAnchor],
-        [self.feedbackScroll.bottomAnchor constraintEqualToAnchor:self.tray.bottomAnchor],
-        [self.feedbackScroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.feedbackScroll.frameLayoutGuide.widthAnchor],
-        [self.feedback.leadingAnchor constraintEqualToAnchor:self.feedbackScroll.contentLayoutGuide.leadingAnchor],
-        [self.feedback.trailingAnchor constraintEqualToAnchor:self.feedbackScroll.contentLayoutGuide.trailingAnchor],
-        [self.feedback.topAnchor constraintEqualToAnchor:self.feedbackScroll.contentLayoutGuide.topAnchor constant:4],
-        [self.feedback.bottomAnchor constraintEqualToAnchor:self.feedbackScroll.contentLayoutGuide.bottomAnchor constant:-12],
-    ]];
-    self.trayHeight = [self.tray.heightAnchor constraintEqualToConstant:264];
-    NSLayoutConstraint *trayWidth = [self.tray.widthAnchor constraintEqualToAnchor:safe.widthAnchor constant:-32];
-    trayWidth.priority = UILayoutPriorityDefaultHigh;
-    self.verticalConstraints = @[
-        [self.scroll.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:8],
-        [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [self.scroll.bottomAnchor constraintEqualToAnchor:self.tray.topAnchor constant:-12],
-        [self.tray.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [self.tray.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-        [self.tray.widthAnchor constraintLessThanOrEqualToConstant:640], trayWidth, self.trayHeight,
-    ];
-    self.wideConstraints = @[
-        [self.scroll.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:12],
-        [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
-        [self.scroll.trailingAnchor constraintEqualToAnchor:self.tray.leadingAnchor constant:-24],
-        [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-        [self.tray.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:12],
-        [self.tray.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
-        [self.tray.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-        [self.tray.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.44 constant:-24],
-    ];
-    [NSLayoutConstraint activateConstraints:self.verticalConstraints];
+    return body;
 }
 
-- (void)setupWritingWorkspace {
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.scroll = [[UIScrollView alloc] init];
-    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.scroll.accessibilityIdentifier = @"practice.content";
-    [self.view addSubview:self.scroll];
-    self.questionStack = [self verticalStack];
-    self.questionStack.spacing = 1;
-    self.questionStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.scroll addSubview:self.questionStack];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.scroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor],
-        [self.questionStack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor],
-        [self.questionStack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor],
-        [self.questionStack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor],
-        [self.questionStack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor],
-    ]];
-    self.progressLabel = [self labelWithSize:12 weight:UIFontWeightMedium];
-    self.progressLabel.accessibilityIdentifier = @"session.progress";
+- (void)buildAnswerFeedback {
+    self.feedbackTitle = PracticeLabel(27, UIFontWeightBold, nil);
+    self.feedbackTitle.textAlignment = NSTextAlignmentCenter;
+    self.feedbackDetail = PracticeLabel(18, UIFontWeightMedium, nil);
+    self.feedbackDetail.textAlignment = NSTextAlignmentCenter;
+    self.nextButton = [self button:@"下一題" color:ChildUI.mintGreen action:@selector(primaryAnswerTapped) identifier:@"session.next"];
+    ChildButton *review = [self button:@"再看做法" color:ChildUI.lavender action:@selector(helpTapped) identifier:nil];
+    UIStackView *feedback = ChildStack(@[self.feedbackTitle, self.feedbackDetail, self.nextButton, review],
+        UILayoutConstraintAxisVertical, 10);
+    self.feedbackScroll = ChildScroll(feedback, @"practice.feedback", NSDirectionalEdgeInsetsMake(4, 0, 12, 0), 0);
+    self.feedbackScroll.alwaysBounceVertical = YES;
+    UILayoutGuide *tray = self.answerTray;
+    ChildMountView(self.feedbackScroll, tray.owningView, tray.topAnchor, tray, NSDirectionalEdgeInsetsZero);
+}
+
+- (void)setupQuestionScroll {
+    self.questionStack = ChildStack(@[], UILayoutConstraintAxisVertical, self.writingMode ? 1 : 12);
+    NSDirectionalEdgeInsets insets = self.writingMode ? NSDirectionalEdgeInsetsZero : NSDirectionalEdgeInsetsMake(8, 4, 16, 4);
+    self.scroll = ChildScroll(self.questionStack, @"practice.content", insets, self.writingMode ? 0 : 680);
+    self.scroll.delaysContentTouches = self.writingMode;
+    self.scroll.alwaysBounceVertical = !self.writingMode;
+    self.progressLabel = PracticeLabel(self.writingMode ? 12 : 17,
+        self.writingMode ? UIFontWeightMedium : UIFontWeightSemibold, @"session.progress");
     [self.questionStack addArrangedSubview:self.progressLabel];
-    if (self.kind == PracticeKindStory) {
-        self.writingSpeakButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        UIButton *speak = self.writingSpeakButton;
-        [speak setImage:[UIImage systemImageNamed:@"speaker.wave.2.fill"] forState:UIControlStateNormal];
-        speak.tintColor = ChildUI.brownText;
-        speak.accessibilityLabel = @"再讀一次題目";
-        speak.accessibilityIdentifier = @"story.speak";
-        speak.translatesAutoresizingMaskIntoConstraints = NO;
-        [speak addTarget:self action:@selector(speakQuestion) forControlEvents:UIControlEventTouchUpInside];
-        [self.toolbar addSubview:speak];
-        self.paperButton = [ChildButton buttonWithTitle:@"計算紙" backgroundColor:ChildUI.lavender];
-        self.paperButton.translatesAutoresizingMaskIntoConstraints = NO;
-        self.paperButton.accessibilityIdentifier = @"writing.paper";
-        self.paperButton.accessibilityLabel = @"計算紙";
-        self.paperButton.showsMenuAsPrimaryAction = YES;
-        [self.toolbar addSubview:self.paperButton];
-        self.writingPaperWidth = [self.paperButton.widthAnchor constraintEqualToConstant:44];
-        [NSLayoutConstraint activateConstraints:@[
-            [self.paperButton.trailingAnchor constraintEqualToAnchor:self.toolbar.trailingAnchor],
-            [self.paperButton.centerYAnchor constraintEqualToAnchor:self.toolbar.centerYAnchor],
-            self.writingPaperWidth,
-            [self.paperButton.heightAnchor constraintEqualToConstant:44],
-            [speak.trailingAnchor constraintEqualToAnchor:self.paperButton.leadingAnchor constant:-4],
-            [speak.centerYAnchor constraintEqualToAnchor:self.toolbar.centerYAnchor],
-            [speak.widthAnchor constraintEqualToConstant:44],
-            [speak.heightAnchor constraintEqualToConstant:44],
-            [self.helpButton.trailingAnchor constraintLessThanOrEqualToAnchor:speak.leadingAnchor constant:-4],
-        ]];
-    }
-    self.problemLabel = [self labelWithSize:18 weight:UIFontWeightSemibold];
-    self.problemLabel.font = [ChildUI scaledRoundedMonoFontOfSize:18 weight:UIFontWeightSemibold
-        textStyle:UIFontTextStyleBody maximumPointSize:24];
-    self.problemLabel.accessibilityIdentifier = [self.prefix stringByAppendingString:@".problem"];
-    self.problemLabel.hidden = self.kind == PracticeKindStory;
-    [self.questionStack addArrangedSubview:self.problemLabel];
-    self.storyLabel = [self labelWithSize:16 weight:UIFontWeightMedium];
-    self.storyLabel.accessibilityIdentifier = @"story.text";
-    self.storyLabel.hidden = self.kind != PracticeKindStory;
-    [self.questionStack addArrangedSubview:self.storyLabel];
-    self.equationLabel = [self labelWithSize:16 weight:UIFontWeightSemibold];
-    self.equationLabel.accessibilityIdentifier = @"story.equation";
-    self.equationLabel.hidden = YES;
-    [self.questionStack addArrangedSubview:self.equationLabel];
+}
+
+- (UIStackView *)buildWritingWorkspace {
+    [self addQuestionLabelsTo:self.questionStack];
 
     self.paperHost = [[UIView alloc] init];
-    self.paperHost.translatesAutoresizingMaskIntoConstraints = NO;
     self.paperHost.backgroundColor = UIColor.whiteColor;
     self.paperHost.layer.cornerRadius = 12;
     self.paperHost.layer.borderWidth = 1;
     self.paperHost.layer.borderColor = [ChildUI.brownText colorWithAlphaComponent:0.15].CGColor;
     self.paperHost.clipsToBounds = YES;
-    [self.view addSubview:self.paperHost];
     self.guideTarget = [[UIView alloc] init];
     self.guideTarget.userInteractionEnabled = NO;
     self.guideTarget.isAccessibilityElement = YES;
@@ -476,318 +433,176 @@
     self.guideTarget.hidden = YES;
     [self.paperHost addSubview:self.guideTarget];
 
-    self.guideBar = [[UIView alloc] init];
-    self.guideBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.guideBar];
-    self.guidePromptScroll = [[UIScrollView alloc] init];
-    self.guidePromptScroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guidePromptScroll.accessibilityIdentifier = @"writing.guide.content";
-    [self.guideBar addSubview:self.guidePromptScroll];
-    self.guideLabel = [self labelWithSize:16 weight:UIFontWeightSemibold];
+    self.guideLabel = PracticeLabel(16, UIFontWeightSemibold, @"writing.guide.prompt");
     self.guideLabel.textAlignment = NSTextAlignmentCenter;
-    self.guideLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guideLabel.accessibilityIdentifier = @"writing.guide.prompt";
-    [self.guidePromptScroll addSubview:self.guideLabel];
-    self.guidePrevious = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.guideNext = [UIButton buttonWithType:UIButtonTypeSystem];
-    NSArray<UIButton *> *stepButtons = @[self.guidePrevious, self.guideNext];
-    NSArray<NSString *> *symbols = @[@"chevron.backward", @"chevron.forward"];
-    NSArray<NSString *> *stepNames = @[@"引導上一步", @"引導下一步"];
-    for (NSUInteger i = 0; i < stepButtons.count; i++) {
-        UIButton *button = stepButtons[i];
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        button.tintColor = ChildUI.brownText;
-        [button setImage:[UIImage systemImageNamed:symbols[i]] forState:UIControlStateNormal];
-        [button setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]
-            forImageInState:UIControlStateNormal];
-        button.accessibilityLabel = stepNames[i];
-        button.accessibilityIdentifier = i == 0 ? @"writing.guide.previous" : @"writing.guide.next";
-        [button addTarget:self action:i == 0 ? @selector(previousWritingGuide) : @selector(nextWritingGuide)
-            forControlEvents:UIControlEventTouchUpInside];
-        [self.guideBar addSubview:button];
+    self.guidePromptScroll = ChildScroll(self.guideLabel, @"writing.guide.content", NSDirectionalEdgeInsetsMake(4, 0, 4, 0), 0);
+    self.guidePrevious = [self symbolButton:@"chevron.backward" label:@"引導上一步"
+                                 identifier:@"writing.guide.previous" action:@selector(writingGuideTapped:)];
+    self.guideNext = [self symbolButton:@"chevron.forward" label:@"引導下一步"
+                             identifier:@"writing.guide.next" action:@selector(writingGuideTapped:)];
+    UIStackView *guide = ChildStack(@[self.guidePrevious, self.guidePromptScroll, self.guideNext], UILayoutConstraintAxisHorizontal, 4);
+    guide.alignment = UIStackViewAlignmentCenter;
+    self.guideBar = guide;
+    UIImageSymbolConfiguration *arrowSize = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+    for (UIButton *button in @[self.guidePrevious, self.guideNext]) {
+        [button setPreferredSymbolConfiguration:arrowSize forImageInState:UIControlStateNormal];
         [button.widthAnchor constraintEqualToConstant:44].active = YES;
-        [button.heightAnchor constraintEqualToConstant:44].active = YES;
-        [button.centerYAnchor constraintEqualToAnchor:self.guideBar.centerYAnchor].active = YES;
+        ChildConstraintWithPriority([button.heightAnchor constraintEqualToConstant:44], 999).active = YES;
     }
-    [NSLayoutConstraint activateConstraints:@[
-        [self.guidePrevious.leadingAnchor constraintEqualToAnchor:self.guideBar.leadingAnchor],
-        [self.guideNext.trailingAnchor constraintEqualToAnchor:self.guideBar.trailingAnchor],
-        [self.guidePromptScroll.leadingAnchor constraintEqualToAnchor:self.guidePrevious.trailingAnchor constant:4],
-        [self.guidePromptScroll.trailingAnchor constraintEqualToAnchor:self.guideNext.leadingAnchor constant:-4],
-        [self.guidePromptScroll.topAnchor constraintEqualToAnchor:self.guideBar.topAnchor],
-        [self.guidePromptScroll.bottomAnchor constraintEqualToAnchor:self.guideBar.bottomAnchor],
-        [self.guidePromptScroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.guidePromptScroll.frameLayoutGuide.widthAnchor],
-        [self.guideLabel.leadingAnchor constraintEqualToAnchor:self.guidePromptScroll.contentLayoutGuide.leadingAnchor],
-        [self.guideLabel.trailingAnchor constraintEqualToAnchor:self.guidePromptScroll.contentLayoutGuide.trailingAnchor],
-        [self.guideLabel.topAnchor constraintEqualToAnchor:self.guidePromptScroll.contentLayoutGuide.topAnchor constant:4],
-        [self.guideLabel.bottomAnchor constraintEqualToAnchor:self.guidePromptScroll.contentLayoutGuide.bottomAnchor constant:-4],
-    ]];
 
-    self.writingTools = [[UIStackView alloc] init];
-    self.writingTools.translatesAutoresizingMaskIntoConstraints = NO;
-    self.writingTools.axis = UILayoutConstraintAxisHorizontal;
-    self.writingTools.distribution = UIStackViewDistributionFillEqually;
-    self.writingTools.spacing = 4;
-    self.guideToggle = [ChildButton buttonWithTitle:@"引導設定" backgroundColor:ChildUI.eggYolk];
-    self.guideToggle.showsMenuAsPrimaryAction = YES;
-    self.guideToggle.accessibilityIdentifier = @"writing.guide.toggle";
+    self.guideToggle = [self button:@"" color:ChildUI.eggYolk action:NULL identifier:@"writing.guide.toggle"];
     [self buildWritingGuideMenu];
-    self.writingClear = [self button:@"清除" color:ChildUI.skyBlue action:@selector(clear)];
-    self.writingClear.accessibilityIdentifier = @"writing.clear";
-    self.writingUndo = [self button:@"復原" color:ChildUI.lavender action:@selector(undo)];
-    self.writingUndo.accessibilityIdentifier = @"writing.undo";
-    for (ChildButton *button in @[self.guideToggle, self.writingClear, self.writingUndo]) {
-        [self.writingTools addArrangedSubview:button];
-    }
-    self.tray = [[UIView alloc] init];
-    self.tray.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.writingTools addArrangedSubview:self.tray];
-    self.checkWritingButton = [self button:@"看答案" color:ChildUI.mintGreen action:@selector(checkWriting)];
-    self.checkWritingButton.accessibilityIdentifier = @"writing.compare";
-    self.nextButton = [self button:@"下一題" color:ChildUI.mintGreen action:@selector(nextTapped)];
-    self.nextButton.accessibilityIdentifier = @"session.next";
-    for (ChildButton *button in @[self.checkWritingButton, self.nextButton]) {
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.tray addSubview:button];
-        [NSLayoutConstraint activateConstraints:@[
-            [button.leadingAnchor constraintEqualToAnchor:self.tray.leadingAnchor],
-            [button.trailingAnchor constraintEqualToAnchor:self.tray.trailingAnchor],
-            [button.topAnchor constraintEqualToAnchor:self.tray.topAnchor],
-            [button.bottomAnchor constraintEqualToAnchor:self.tray.bottomAnchor],
-        ]];
-    }
-    [self.view addSubview:self.writingTools];
-    self.writingQuestionHeight = [self.scroll.heightAnchor constraintEqualToConstant:44];
-    self.writingGuideHeight = [self.guideBar.heightAnchor constraintEqualToConstant:52];
-    self.writingToolsWidth = [self.writingTools.widthAnchor constraintEqualToConstant:188];
+    ChildButton *clear = [self button:@"" color:ChildUI.skyBlue action:@selector(clear) identifier:@"writing.clear"];
+    ChildButton *undo = [self button:@"" color:ChildUI.lavender action:@selector(undo) identifier:@"writing.undo"];
+    self.nextButton = [self button:@"" color:ChildUI.mintGreen action:@selector(primaryAnswerTapped) identifier:@"writing.compare"];
+    self.writingTools = ChildStack(@[self.guideToggle, clear, undo, self.nextButton], UILayoutConstraintAxisHorizontal, 4);
+    self.writingTools.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *questionRow = ChildStack(@[self.scroll, self.writingTools], UILayoutConstraintAxisHorizontal, 8);
+    questionRow.alignment = UIStackViewAlignmentCenter;
+    self.writingQuestionLimit = [self.scroll.heightAnchor constraintLessThanOrEqualToConstant:44];
+    self.writingGuideHeight = ChildConstraintWithPriority([guide.heightAnchor constraintEqualToConstant:52], 999);
+    self.writingControlWidth = [self.nextButton.widthAnchor constraintEqualToConstant:44];
     [NSLayoutConstraint activateConstraints:@[
-        [self.scroll.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:4],
-        [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-        [self.scroll.trailingAnchor constraintEqualToAnchor:self.writingTools.leadingAnchor constant:-8],
-        self.writingQuestionHeight,
-        [self.writingTools.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.writingTools.centerYAnchor constraintEqualToAnchor:self.scroll.centerYAnchor],
-        [self.writingTools.heightAnchor constraintEqualToConstant:44],
-        self.writingToolsWidth,
-        [self.guideBar.topAnchor constraintEqualToAnchor:self.scroll.bottomAnchor constant:4],
-        [self.guideBar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-        [self.guideBar.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        self.writingGuideHeight,
-        [self.paperHost.topAnchor constraintEqualToAnchor:self.guideBar.bottomAnchor constant:4],
-        [self.paperHost.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-        [self.paperHost.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.paperHost.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-4],
+        [self.scroll.heightAnchor constraintGreaterThanOrEqualToConstant:44], self.writingQuestionLimit,
+        ChildConstraintWithPriority([self.scroll.heightAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.heightAnchor], UILayoutPriorityDefaultLow + 1),
+        [self.guidePromptScroll.heightAnchor constraintEqualToAnchor:guide.heightAnchor],
+        self.writingGuideHeight, self.writingControlWidth,
+        [self.writingTools.heightAnchor constraintEqualToConstant:44]
     ]];
+    return ChildStack(@[questionRow, guide, self.paperHost], UILayoutConstraintAxisVertical, 4);
 }
 
-- (void)updateWritingControls {
-    CGRect available = self.view.safeAreaLayoutGuide.layoutFrame;
-    BOOL compact = available.size.width < 700 || available.size.height < 500;
-    self.compactWritingControls = compact;
-    self.writingControlsConfigured = YES;
+- (void)updateWritingControlsForWidth:(CGFloat)width {
+    BOOL compact = width == 44;
     self.writingTools.spacing = compact ? 4 : 8;
-    self.writingToolsWidth.constant = compact ? 188 : 376;
-    BOOL last = !self.session.unlimited && self.session.currentIndex + 1 == self.session.questions.count;
-    NSArray<ChildButton *> *buttons = @[self.guideToggle, self.writingClear, self.writingUndo,
-        self.checkWritingButton, self.nextButton];
-    NSArray<NSString *> *titles = @[@"引導設定", @"清除", @"復原", @"看答案", last ? @"看收穫" : @"下一題"];
-    NSArray<NSString *> *labels = @[@"手寫引導設定", @"清除", @"復原", @"看答案", last ? @"看看這次收穫" : @"下一題"];
-    NSArray<NSString *> *symbols = @[@"slider.horizontal.3", @"eraser", @"arrow.uturn.backward", @"eye", last ? @"checkmark" : @"arrow.right"];
+    self.writingControlWidth.constant = width;
+    BOOL last = [self isLastQuestion];
+    BOOL comparing = !self.session.awaitingNext;
+    self.nextButton.accessibilityIdentifier = comparing ? @"writing.compare" : @"session.next";
+    NSString *title = comparing ? @"看答案" : last ? @"看收穫" : @"下一題";
+    NSString *symbol = comparing ? @"eye" : last ? @"checkmark" : @"arrow.right";
+    NSArray<UIView *> *buttons = self.writingTools.arrangedSubviews;
+    if (self.paperButton) buttons = [buttons arrayByAddingObject:self.paperButton];
+    const struct { __unsafe_unretained NSString *title, *symbol, *label; } controls[] = {
+        {@"引導設定", @"slider.horizontal.3", @"手寫引導設定"}, {@"清除", @"eraser", nil}, {@"復原", @"arrow.uturn.backward", nil},
+        {title, symbol, !comparing && last ? @"看看這次收穫" : title}, {@"計算紙", @"doc.on.doc", nil}
+    };
+    UIImageSymbolConfiguration *symbolSize = [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold];
+    UIFont *font = [ChildUI roundedFontOfSize:17 weight:UIFontWeightSemibold];
     for (NSUInteger index = 0; index < buttons.count; index++) {
-        ChildButton *button = buttons[index];
-        [button setTitle:compact ? nil : titles[index] forState:UIControlStateNormal];
-        [button setImage:compact ? [UIImage systemImageNamed:symbols[index]] : nil forState:UIControlStateNormal];
-        [button setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]
-            forImageInState:UIControlStateNormal];
-        button.titleLabel.font = [ChildUI roundedFontOfSize:17 weight:UIFontWeightSemibold];
+        ChildButton *button = (ChildButton *)buttons[index];
+        [button setTitle:compact ? @"" : controls[index].title forState:UIControlStateNormal];
+        [button setImage:compact ? [UIImage systemImageNamed:controls[index].symbol withConfiguration:symbolSize] : nil
+                 forState:UIControlStateNormal];
+        button.titleLabel.hidden = compact;
+        button.titleLabel.accessibilityElementsHidden = compact;
+        button.titleLabel.font = font;
         button.tintColor = ChildUI.brownText;
         button.layer.cornerRadius = 10;
         button.layer.shadowOpacity = 0;
-        button.accessibilityLabel = labels[index];
-    }
-    if (self.paperButton) {
-        [self.paperButton setTitle:compact ? nil : @"計算紙" forState:UIControlStateNormal];
-        [self.paperButton setImage:compact ? [UIImage systemImageNamed:@"doc.on.doc"] : nil forState:UIControlStateNormal];
-        self.paperButton.titleLabel.font = [ChildUI roundedFontOfSize:17 weight:UIFontWeightSemibold];
-        self.paperButton.tintColor = ChildUI.brownText;
-        self.paperButton.layer.cornerRadius = 10;
-        self.paperButton.layer.shadowOpacity = 0;
-        self.writingPaperWidth.constant = compact ? 44 : 88;
+        button.accessibilityLabel = controls[index].label ?: controls[index].title;
     }
 }
 
 - (CLWritingPaper *)writingPaperWithTitle:(NSString *)title {
-    CLWritingPaper *paper = [[CLWritingPaper alloc] init];
-    paper.title = title;
-    paper.viewport = [[UIScrollView alloc] initWithFrame:self.paperHost.bounds];
-    paper.viewport.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    paper.viewport.accessibilityIdentifier = @"writing.paper.viewport";
-    paper.viewport.delaysContentTouches = NO;
-    paper.viewport.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    paper.viewport.scrollEnabled = NO;
-    paper.viewport.delegate = self;
-    paper.canvas = [[DrawingCanvasView alloc] initWithFrame:CGRectZero];
-    paper.canvas.backgroundColor = UIColor.whiteColor;
+    CLWritingPaper *paper = [[CLWritingPaper alloc] initWithTitle:title frame:self.paperHost.bounds];
+    paper.delegate = self;
     paper.canvas.delegate = self;
-    paper.canvas.guideOptions = SettingsManager.sharedInstance.handwritingGuideOptions;
-    [paper.viewport addSubview:paper.canvas];
     return paper;
 }
-- (void)layoutWritingPaper {
-    CLWritingPaper *paper = self.activeWritingPaper;
-    if (!paper) return;
-    paper.viewport.frame = self.paperHost.bounds;
-    CGSize viewport = paper.viewport.bounds.size;
-    if (viewport.width <= 0 || viewport.height <= 0 || paper.canvas.hasActiveStroke
-        || CGSizeEqualToSize(viewport, paper.fittedViewportSize)) {
-        [self updateWritingTargetAndNavigation];
-        return;
-    }
-    CGSize page = paper.canvas.paperSize;
-    CGFloat widthScale = viewport.width / page.width;
-    CGFloat heightScale = viewport.height / page.height;
-    CGFloat scale = MAX(MIN(widthScale, 44.0 / 56.0), MIN(widthScale, heightScale));
-    CGFloat previousScale = paper.viewport.zoomScale;
-    CGPoint origin = paper.viewport.contentOffset;
-    CGSize retained = paper.canvas.canUndo ? paper.canvas.bounds.size : CGSizeZero;
-    CGSize size = CGSizeMake(MAX(retained.width, MAX(page.width, viewport.width / scale)),
-        MAX(retained.height, MAX(page.height, viewport.height / scale)));
-    paper.canvas.bounds = (CGRect){CGPointZero, size};
-    paper.viewport.minimumZoomScale = MIN(1, scale);
-    paper.viewport.maximumZoomScale = MAX(1, scale);
-    [paper.viewport setZoomScale:scale animated:NO];
-    paper.viewport.pinchGestureRecognizer.enabled = NO;
-    paper.canvas.center = CGPointMake(size.width * scale * 0.5, size.height * scale * 0.5);
-    paper.canvas.contentScaleFactor = self.traitCollection.displayScale * MAX(1, scale);
-    [paper.canvas setNeedsDisplay];
-    paper.viewport.contentSize = CGSizeMake(size.width * scale, size.height * scale);
-    paper.viewport.contentOffset = CGPointMake(MAX(0, MIN(origin.x * scale / previousScale, paper.viewport.contentSize.width - viewport.width)),
-        MAX(0, MIN(origin.y * scale / previousScale, paper.viewport.contentSize.height - viewport.height)));
-    paper.fittedViewportSize = viewport;
-    if (paper.canvas.guideStepCount > 0 && !paper.canvas.guideCompleted) {
-        CGRect target = [paper.canvas convertRect:paper.canvas.guideFocusRect toView:paper.viewport];
-        [paper.viewport scrollRectToVisible:CGRectInset(target, -12, -12) animated:NO];
-    }
-    [self updateWritingTargetAndNavigation];
-}
+- (DrawingCanvasView *)canvas { return self.activeWritingPaper.canvas; }
+
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
-    return scrollView == self.activeWritingPaper.viewport ? self.canvas : nil;
+    return scrollView == self.activeWritingPaper ? self.canvas : nil;
 }
 - (void)selectWritingPaper:(CLWritingPaper *)paper {
-    self.pendingAutoGuideFocus = NO;
-    [self.activeWritingPaper.viewport removeFromSuperview];
+    self.pendingGuideFocus = CGRectNull;
+    [self.activeWritingPaper removeFromSuperview];
     self.activeWritingPaper = paper;
-    self.canvas = paper.canvas;
-    [self.paperHost addSubview:paper.viewport];
-    [self updateWritingGuide];
-    [self layoutWritingPaper];
-    [self updateWritingPaperMenu];
+    paper.frame = self.paperHost.bounds;
+    [self.paperHost insertSubview:paper belowSubview:self.guideTarget];
+    self.paperButton.accessibilityValue = paper.title;
+    [paper fitCanvas];
+    [self updateWritingGuideFrom:CGRectNull manually:NO];
 }
 - (void)resetWritingPapers {
-    [self.activeWritingPaper.viewport removeFromSuperview];
-    self.writingPapers = [NSMutableArray array];
-    CLWritingPaper *paper = [self writingPaperWithTitle:self.wordProblem ? @"題目草稿" : @"計算紙"];
-    [paper.canvas configureGuideForProblem:self.arithmeticProblem wordProblem:self.wordProblem minimumSize:CGSizeZero];
-    [self.writingPapers addObject:paper];
+    WordProblem *word = self.wordProblem;
+    CLWritingPaper *paper = [self writingPaperWithTitle:word ? @"題目草稿" : @"計算紙"];
+    ArithmeticProblem *problem = word ? nil : self.arithmeticProblem;
+    [paper.canvas applyGuide:word ? [HandwritingGuide guideForWordProblem:word minimumSize:CGSizeZero]
+        : [HandwritingGuide guideWithNumber1:problem.number1 number2:problem.number2 operator:problem.operatorSymbol minimumSize:CGSizeZero]];
+    self.writingPapers = [NSMutableArray arrayWithObject:paper];
     [self selectWritingPaper:paper];
 }
-- (void)revealWritingTarget {
-    if (self.canvas.guideStepCount == 0 || self.canvas.guideCompleted) return;
+- (void)scrollWritingGuideFrom:(CGRect)previous {
+    CLWritingPaper *paper = self.activeWritingPaper;
+    if (!paper.showsGuideTarget) return;
     [self.view layoutIfNeeded];
-    CGRect target = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.activeWritingPaper.viewport];
-    [self.activeWritingPaper.viewport scrollRectToVisible:CGRectInset(target, -12, -12)
-        animated:ChildUI.motionEnabled];
-}
-- (BOOL)writingTargetNeedsReveal {
-    if (!self.activeWritingPaper || self.canvas.guideCompleted || self.canvas.guideStepCount == 0) return NO;
-    CGRect visible = self.activeWritingPaper.viewport.bounds;
-    CGRect focus = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.activeWritingPaper.viewport];
-    CGRect intersection = CGRectIntersection(visible, focus);
-    return CGRectIsNull(intersection) || intersection.size.width < MIN(44, focus.size.width)
-        || intersection.size.height < MIN(40, focus.size.height);
+    [paper revealGuideFrom:previous animated:ChildUI.motionEnabled];
 }
 - (void)updateWritingTargetAndNavigation {
-    self.guideTarget.hidden = self.canvas.guideStepCount == 0 || self.canvas.guideCompleted;
-    if (!self.guideTarget.hidden) {
-        self.guideTarget.frame = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.paperHost];
-        self.guideTarget.accessibilityLabel = !self.canvas.guideAdvancesOnTouch ? @"檢查範圍"
-            : self.canvas.guideTargetTriggered ? @"已觸發書寫區" : @"目前書寫區";
-        self.guideTarget.accessibilityValue = self.canvas.guidePrompt;
-        self.guideTarget.accessibilityHint = !self.canvas.guideAdvancesOnTouch ? @"寫好後可自行對照答案"
-            : self.canvas.guideTargetTriggered ? @"可繼續補寫，此框不會再次自動推進"
-            : @"筆跡碰到亮框後，1 秒就會進入下一步";
-        [self.paperHost bringSubviewToFront:self.guideTarget];
+    DrawingCanvasView *canvas = self.canvas;
+    BOOL complete = canvas.guideCompleted, writes = canvas.guideAdvancesOnTouch;
+    NSUInteger count = canvas.guideStepCount, index = canvas.guideStepIndex;
+    self.guideTarget.hidden = !count || complete;
+    if (count && !complete) {
+        BOOL triggered = writes && canvas.guideTargetTriggered;
+        self.guideTarget.accessibilityLabel = !writes ? @"檢查範圍" : triggered ? @"已觸發書寫區" : @"目前書寫區";
+        self.guideTarget.accessibilityValue = canvas.guidePrompt;
+        self.guideTarget.accessibilityHint = !writes ? @"寫好後可自行對照答案" : triggered
+            ? @"可繼續補寫，此框不會再次自動推進" : @"筆跡碰到亮框後，1 秒就會進入下一步";
     }
-    BOOL reveal = [self writingTargetNeedsReveal];
-    self.guidePrevious.enabled = self.canvas.guideStepCount > 0 && (self.canvas.guideCompleted || self.canvas.guideStepIndex > 0);
-    self.guideNext.enabled = reveal || (!self.canvas.guideCompleted &&
-        (self.canvas.guideStepIndex + 1 < self.canvas.guideStepCount || self.canvas.guideAdvancesOnTouch));
-    [self.guideNext setImage:[UIImage systemImageNamed:reveal ? @"scope" : @"chevron.forward"] forState:UIControlStateNormal];
-    self.guideNext.accessibilityLabel = reveal ? @"顯示目前書寫格" : @"引導下一步";
+    self.guidePrevious.enabled = count > 0 && (complete || index > 0);
     self.guidePrevious.alpha = self.guidePrevious.enabled ? 1 : 0.35;
+    self.writingGuideCanAdvance = !complete && (index + 1 < count || writes);
+    [self updateWritingViewport];
+}
+- (void)updateWritingViewport {
+    if (!self.guideTarget.hidden) self.guideTarget.frame = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.paperHost];
+    BOOL reveal = self.activeWritingPaper.needsGuideReveal;
+    self.guideNext.enabled = reveal || self.writingGuideCanAdvance;
+    NSString *nextLabel = reveal ? @"顯示目前書寫格" : @"引導下一步";
+    if (![self.guideNext.accessibilityLabel isEqualToString:nextLabel]) {
+        self.guideNext.accessibilityLabel = nextLabel;
+        [self.guideNext setImage:[UIImage systemImageNamed:reveal ? @"scope" : @"chevron.forward"] forState:UIControlStateNormal];
+    }
     self.guideNext.alpha = self.guideNext.enabled ? 1 : 0.35;
 }
-- (void)publishWritingGuideAdvanceFromRect:(CGRect)previous automatically:(BOOL)automatically {
-    [self updateWritingGuide];
-    if (self.canvas.hasActiveStroke) {
-        self.pendingAutoGuideFocus = YES;
-        self.previousAutoGuideTarget = previous;
-        return;
-    }
-    if (!automatically) {
-        [self revealWritingTarget];
-    } else if (!self.canvas.guideCompleted && self.canvas.guideStepCount > 0) {
-        [self.view layoutIfNeeded];
-        CGRect oldTarget = [self.canvas convertRect:previous toView:self.activeWritingPaper.viewport];
-        CGRect nextTarget = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.activeWritingPaper.viewport];
-        CGRect both = CGRectInset(CGRectUnion(oldTarget, nextTarget), -12, -12);
-        CGSize viewport = self.activeWritingPaper.viewport.bounds.size;
-        if (both.size.width <= viewport.width && both.size.height <= viewport.height) {
-            [self.activeWritingPaper.viewport scrollRectToVisible:both animated:ChildUI.motionEnabled];
-        }
-    }
-    [self updateWritingTargetAndNavigation];
-}
 - (void)drawingCanvas:(DrawingCanvasView *)canvas didAdvanceGuideFromRect:(CGRect)previousTarget {
-    if (canvas != self.canvas) return;
-    [self publishWritingGuideAdvanceFromRect:previousTarget automatically:YES];
+    if (canvas == self.canvas) [self updateWritingGuideFrom:previousTarget manually:NO];
 }
 - (void)drawingCanvasDidFinishStroke:(DrawingCanvasView *)canvas {
     if (canvas != self.canvas) return;
-    [self layoutWritingPaper];
-    if (!self.pendingAutoGuideFocus) return;
-    self.pendingAutoGuideFocus = NO;
-    [self publishWritingGuideAdvanceFromRect:self.previousAutoGuideTarget automatically:YES];
+    [self.activeWritingPaper fitCanvas];
+    CGRect pending = self.pendingGuideFocus;
+    self.pendingGuideFocus = CGRectNull;
+    if (CGRectIsNull(pending)) [self updateWritingTargetAndNavigation];
+    else [self updateWritingGuideFrom:pending manually:NO];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    if (scrollView == self.activeWritingPaper.viewport) [self updateWritingTargetAndNavigation];
+    if (scrollView == self.activeWritingPaper) [self updateWritingViewport];
 }
 - (void)buildWritingGuideMenu {
-    NSArray<NSString *> *titles = @[@"數量與列式", @"運算符號", @"計算步驟", @"進位記號", @"借位記號", @"檢查"];
+    NSArray<NSString *> *titles = @[@"數量與列式", @"運算符號", @"計算步驟", @"進位記號", @"借位記號", @"檢查", @"全部開啟", @"全部關閉"];
+    NSUInteger optionCount = titles.count - 2;
     NSMutableArray<UIAction *> *options = [NSMutableArray array];
+    NSMutableArray<UIAction *> *presets = [NSMutableArray array];
     __weak typeof(self) weakSelf = self;
     for (NSUInteger index = 0; index < titles.count; index++) {
-        HandwritingGuideOptions option = 1 << index;
-        UIAction *action = [UIAction actionWithTitle:titles[index] image:nil
-            identifier:[NSString stringWithFormat:@"writing.guide.option.%lu", (unsigned long)index]
-            handler:^(UIAction *selected) {
-                [weakSelf applyWritingGuideOptions:SettingsManager.sharedInstance.handwritingGuideOptions ^ option];
-            }];
+        BOOL toggle = index < optionCount;
+        HandwritingGuideOptions mask = toggle ? 1 << index : index == optionCount ? HandwritingGuideOptionAll : 0;
+        NSString *identifier = toggle ? [NSString stringWithFormat:@"writing.guide.option.%lu", (unsigned long)index] : nil;
+        UIImage *image = toggle ? nil : [UIImage systemImageNamed:mask ? @"checkmark.circle" : @"circle"];
+        UIAction *action = [UIAction actionWithTitle:titles[index] image:image identifier:identifier handler:^(UIAction *selected) {
+            [weakSelf applyWritingGuideOptions:toggle ? SettingsManager.sharedInstance.handwritingGuideOptions ^ mask : mask];
+        }];
         action.attributes = UIMenuElementAttributesKeepsMenuPresented;
-        action.state = SettingsManager.sharedInstance.handwritingGuideOptions & option ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [options addObject:action];
+        if (toggle) action.state = SettingsManager.sharedInstance.handwritingGuideOptions & mask ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [toggle ? options : presets addObject:action];
     }
     self.guideOptionActions = options;
-    UIAction *all = [UIAction actionWithTitle:@"全部開啟" image:[UIImage systemImageNamed:@"checkmark.circle"] identifier:nil
-        handler:^(UIAction *action) { [weakSelf applyWritingGuideOptions:HandwritingGuideOptionAll]; }];
-    UIAction *none = [UIAction actionWithTitle:@"全部關閉" image:[UIImage systemImageNamed:@"circle"] identifier:nil
-        handler:^(UIAction *action) { [weakSelf applyWritingGuideOptions:0]; }];
-    all.attributes = UIMenuElementAttributesKeepsMenuPresented;
-    none.attributes = UIMenuElementAttributesKeepsMenuPresented;
-    self.guideToggle.menu = [UIMenu menuWithTitle:@"手寫引導" children:@[
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[all, none]],
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:options],
-    ]];
+    self.guideToggle.menu = [UIMenu menuWithTitle:@"手寫引導" children:@[PracticeInlineMenu(presets), PracticeInlineMenu(options)]];
 }
 - (void)applyWritingGuideOptions:(HandwritingGuideOptions)options {
     CGRect previous = self.canvas.guideFocusRect;
@@ -797,11 +612,9 @@
     for (NSUInteger index = 0; index < self.guideOptionActions.count; index++) {
         self.guideOptionActions[index].state = options & (1 << index) ? UIMenuElementStateOn : UIMenuElementStateOff;
     }
-    if (self.canvas.hasActiveStroke) [self publishWritingGuideAdvanceFromRect:previous automatically:YES];
-    else [self updateWritingGuide];
+    [self updateWritingGuideFrom:self.canvas.hasActiveStroke ? previous : CGRectNull manually:NO];
 }
-- (void)updateWritingPaperMenu {
-    if (!self.paperButton) return;
+- (NSArray<UIMenuElement *> *)writingPaperChoices {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
     __weak typeof(self) weakSelf = self;
     if (!self.equationRevealed && !self.session.awaitingNext) {
@@ -816,309 +629,262 @@
         action.state = paper == self.activeWritingPaper ? UIMenuElementStateOn : UIMenuElementStateOff;
         [papers addObject:action];
     }
-    [items addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:papers]];
-    NSArray<NSString *> *operators = @[@"+", @"-", @"×", @"÷"];
-    NSArray<NSString *> *names = @[@"加法", @"減法", @"乘法", @"除法"];
+    [items addObject:PracticeInlineMenu(papers)];
+    return items;
+}
+
+- (UIMenu *)writingPaperMenu {
+    __weak typeof(self) weakSelf = self;
+    UIDeferredMenuElement *choices = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        completion([weakSelf writingPaperChoices] ?: @[]);
+    }];
     NSMutableArray<UIAction *> *methods = [NSMutableArray array];
-    for (NSUInteger index = 0; index < operators.count; index++) {
-        NSString *operation = operators[index];
-        [methods addObject:[UIAction actionWithTitle:names[index] image:nil identifier:nil handler:^(UIAction *action) {
-            [weakSelf presentCalculationPaperSetupForOperator:operation];
+    for (NSArray<NSString *> *entry in @[@[@"+", @"加法"], @[@"-", @"減法"], @[@"×", @"乘法"], @[@"÷", @"除法"]]) {
+        [methods addObject:[UIAction actionWithTitle:entry.lastObject image:nil identifier:nil handler:^(UIAction *action) {
+            [weakSelf presentCalculationPaperForOperator:entry.firstObject name:entry.lastObject];
         }]];
     }
-    [items addObject:[UIMenu menuWithTitle:@"新增計算紙" image:[UIImage systemImageNamed:@"plus"] identifier:nil options:0 children:methods]];
-    self.paperButton.menu = [UIMenu menuWithTitle:@"計算紙" children:items];
-    self.paperButton.accessibilityValue = self.activeWritingPaper.title;
+    UIMenu *newPaper = [UIMenu menuWithTitle:@"新增計算紙" image:[UIImage systemImageNamed:@"plus"] identifier:nil options:0 children:methods];
+    return [UIMenu menuWithTitle:@"計算紙" children:@[choices, newPaper]];
 }
-- (void)presentCalculationPaperSetupForOperator:(NSString *)operation {
+static NSInteger CalculationOperand(NSString *text) {
+    if (!text.length) return NSNotFound;
+    NSInteger value;
+    NSScanner *scanner = [NSScanner scannerWithString:text];
+    return [scanner scanInteger:&value] && scanner.isAtEnd && value >= 0 && value <= 99999 ? value : NSNotFound;
+}
+
+- (void)presentCalculationPaperForOperator:(NSString *)operation name:(NSString *)name {
     if (self.presentedViewController) return;
-    NSDictionary<NSString *, NSString *> *names = @{@"+": @"加法", @"-": @"減法", @"×": @"乘法", @"÷": @"除法"};
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[names[operation] stringByAppendingString:@"計算紙"]
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[name stringByAppendingString:@"計算紙"]
         message:@"填入你想試算的兩個數。" preferredStyle:UIAlertControllerStyleAlert];
-    self.writingSetupAlert = alert;
-    self.writingSetupOperation = operation;
-    self.writingNumber1 = nil;
-    self.writingNumber2 = nil;
+    __block NSInteger first = NSNotFound, second = NSNotFound;
+    __weak typeof(self) weakSelf = self;
+    UIAlertAction *start = [UIAlertAction actionWithTitle:@"開始試算" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSAssert(first != NSNotFound && second != NSNotFound, @"計算紙需要兩個數。");
+        [weakSelf createCalculationPaperWithNumber:first second:second operation:operation name:name];
+    }];
+    start.enabled = NO;
+    __weak UIAlertController *weakAlert = alert;
     for (NSUInteger index = 0; index < 2; index++) {
         [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
             field.placeholder = index == 0 ? @"第一個數" : @"第二個數";
             field.accessibilityIdentifier = index == 0 ? @"writing.paper.number1" : @"writing.paper.number2";
             field.keyboardType = UIKeyboardTypeNumberPad;
-            [field addTarget:self action:@selector(updateCalculationInputs) forControlEvents:UIControlEventEditingChanged];
+            [field addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+                UIAlertController *form = weakAlert;
+                first = CalculationOperand(form.textFields[0].text);
+                second = CalculationOperand(form.textFields[1].text);
+                NSString *error = nil;
+                if (first == NSNotFound || second == NSNotFound) error = @"填入兩個0～99999的整數。";
+                else if ([operation isEqualToString:@"÷"] && second == 0) error = @"除數要大於0。";
+                else if ([operation isEqualToString:@"-"] && first < second)
+                    error = @"這裡練習非負數減法，第一個數要不小於第二個數。";
+                start.enabled = error == nil;
+                form.message = error ?: @"準備好就開始試算。";
+            }] forControlEvents:UIControlEventEditingChanged];
         }];
     }
-    __weak typeof(self) weakSelf = self;
-    self.writingStartAction = [UIAlertAction actionWithTitle:@"開始試算" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *selected) { [weakSelf createCalculationPaperForOperator:operation]; }];
-    self.writingStartAction.enabled = NO;
-    [alert addAction:self.writingStartAction];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-        weakSelf.writingSetupAlert = nil;
-        weakSelf.writingStartAction = nil;
-        weakSelf.writingSetupOperation = nil;
-    }]];
+    [alert addAction:start];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)updateCalculationInputs {
-    NSNumber *(^number)(NSString *) = ^NSNumber *(NSString *text) {
-        if (text.length == 0) return nil;
-        NSInteger value;
-        NSScanner *scanner = [NSScanner scannerWithString:text];
-        return [scanner scanInteger:&value] && scanner.isAtEnd && value >= 0 && value <= 99999 ? @(value) : nil;
-    };
-    self.writingNumber1 = number(self.writingSetupAlert.textFields[0].text);
-    self.writingNumber2 = number(self.writingSetupAlert.textFields[1].text);
-    BOOL valid = self.writingNumber1 != nil && self.writingNumber2 != nil;
-    BOOL subtracting = [self.writingSetupOperation isEqualToString:@"-"];
-    BOOL dividing = [self.writingSetupOperation isEqualToString:@"÷"];
-    self.writingStartAction.enabled = valid && (!subtracting || self.writingNumber1.integerValue >= self.writingNumber2.integerValue)
-        && (!dividing || self.writingNumber2.integerValue > 0);
-    if (!valid) self.writingSetupAlert.message = @"填入兩個0～99999的整數。";
-    else if (dividing && self.writingNumber2.integerValue == 0) self.writingSetupAlert.message = @"除數要大於0。";
-    else if (subtracting && self.writingNumber1.integerValue < self.writingNumber2.integerValue)
-        self.writingSetupAlert.message = @"這裡練習非負數減法，第一個數要不小於第二個數。";
-    else self.writingSetupAlert.message = @"準備好就開始試算。";
-}
-- (void)createCalculationPaperForOperator:(NSString *)operation {
-    NSAssert(self.writingNumber1 && self.writingNumber2, @"計算紙需要兩個數。");
-    NSInteger first = self.writingNumber1.integerValue;
-    NSInteger second = self.writingNumber2.integerValue;
-    NSDictionary<NSString *, NSString *> *names = @{@"+": @"加法", @"-": @"減法", @"×": @"乘法", @"÷": @"除法"};
-    NSString *title = [NSString stringWithFormat:@"%@紙 %lu：%ld %@ %ld", names[operation],
-        (unsigned long)self.writingPapers.count, (long)first, [operation isEqualToString:@"-"] ? @"−" : operation, (long)second];
+
+- (void)createCalculationPaperWithNumber:(NSInteger)first second:(NSInteger)second
+                               operation:(NSString *)operation name:(NSString *)name {
+    NSString *title = [NSString stringWithFormat:@"%@紙 %lu：%ld %@ %ld", name,
+        (unsigned long)self.writingPapers.count, (long)first, ArithmeticOperatorGlyph(operation), (long)second];
     CLWritingPaper *paper = [self writingPaperWithTitle:title];
-    [paper.canvas configureGuideWithNumber1:first number2:second operator:operation minimumSize:CGSizeZero];
+    [paper.canvas applyGuide:[HandwritingGuide guideWithNumber1:first number2:second operator:operation minimumSize:CGSizeZero]];
     [self.writingPapers addObject:paper];
     [self selectWritingPaper:paper];
-    [self revealWritingTarget];
-    self.writingSetupAlert = nil;
-    self.writingStartAction = nil;
-    self.writingSetupOperation = nil;
-    self.writingNumber1 = nil;
-    self.writingNumber2 = nil;
+    [self scrollWritingGuideFrom:CGRectNull];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (!self.workspace) return;
+    BOOL largeText = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
     if (self.writingMode) {
-        CGRect available = self.view.safeAreaLayoutGuide.layoutFrame;
-        BOOL compact = available.size.width < 700 || available.size.height < 500;
-        if (!self.writingControlsConfigured || compact != self.compactWritingControls) [self updateWritingControls];
-        CGSize size = [self.questionStack systemLayoutSizeFittingSize:CGSizeMake(MAX(1, self.scroll.bounds.size.width), 0)
-            withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-        BOOL largeText = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
-        CGFloat limit = MIN(self.kind == PracticeKindStory ? (largeText ? 112 : 88) : 72, available.size.height * 0.25);
-        CGFloat questionHeight = MAX(44, MIN(ceil(size.height), limit));
-        if (self.writingQuestionHeight.constant != questionHeight) self.writingQuestionHeight.constant = questionHeight;
-        CGFloat guideHeight = 0;
+        CGSize available = self.view.safeAreaLayoutGuide.layoutFrame.size;
+        CGFloat controlWidth = WritingControlWidth(available);
+        if (self.writingControlWidth.constant != controlWidth) [self updateWritingControlsForWidth:controlWidth];
+        CGFloat limit = MAX(44, MIN(self.kind == PracticeKindStory ? (largeText ? 112 : 88) : 72, available.height * 0.25));
+        if (self.writingQuestionLimit.constant != limit) self.writingQuestionLimit.constant = limit;
         CGFloat guideWidth = MAX(1, self.guidePromptScroll.bounds.size.width);
-        for (NSString *prompt in self.canvas.guidePromptsForLayout) {
-            CGRect text = [prompt boundingRectWithSize:CGSizeMake(guideWidth, CGFLOAT_MAX)
-                options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                attributes:@{NSFontAttributeName:self.guideLabel.font} context:nil];
-            guideHeight = MAX(guideHeight, text.size.height);
+        NSArray<NSString *> *prompts = self.canvas.guidePromptsForLayout;
+        UIFont *font = self.guideLabel.font;
+        if (guideWidth != self.measuredGuideWidth || prompts != self.measuredGuidePrompts || ![font isEqual:self.measuredGuideFont]) {
+            CGFloat guideHeight = TeachingBoardMaximumTextHeight(prompts, font, guideWidth, NO);
+            self.writingGuideHeight.constant = self.canvas.guideStepCount
+                ? MAX(44, MIN(largeText ? 88 : 64, guideHeight + 8)) : 0;
+            self.measuredGuidePrompts = prompts;
+            self.measuredGuideFont = font;
+            self.measuredGuideWidth = guideWidth;
         }
-        CGFloat height = self.canvas.guideStepCount ? MAX(44, MIN(largeText ? 88 : 64, ceil(guideHeight) + 8)) : 0;
-        if (self.writingGuideHeight.constant != height) self.writingGuideHeight.constant = height;
-        [self layoutWritingPaper];
+        if (self.activeWritingPaper) {
+            [self.activeWritingPaper fitCanvas];
+            [self updateWritingTargetAndNavigation];
+        }
         return;
     }
     BOOL wide = self.view.bounds.size.width > self.view.bounds.size.height;
-    if (wide != self.wideLayout) {
-        [NSLayoutConstraint deactivateConstraints:self.wideLayout ? self.wideConstraints : self.verticalConstraints];
-        self.wideLayout = wide;
-        [NSLayoutConstraint activateConstraints:wide ? self.wideConstraints : self.verticalConstraints];
+    UILayoutConstraintAxis axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    if (self.workspace.axis != axis) {
+        self.trayHeight.active = NO;
+        self.wideTrayWidth.active = NO;
+        self.workspace.axis = axis;
+        self.workspace.spacing = wide ? 24 : 12;
+        self.workspace.directionalLayoutMargins = wide ? NSDirectionalEdgeInsetsMake(12, 20, 12, 20)
+                                                               : NSDirectionalEdgeInsetsMake(8, 16, 12, 16);
+        self.trayHeight.active = !wide;
+        self.wideTrayWidth.active = wide;
     }
-    BOOL largeText = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
     CGFloat height = largeText ? 328 : 264;
     if (self.trayHeight.constant != height) self.trayHeight.constant = height;
 }
 
 #if DEBUG
-// Explicit launch-only fixtures exercise the same native rendering and answer
-// paths as generated content, without hoping a random draw reaches a defect.
+static id PracticeFixtureQuestion(NSDictionary *entry) {
+    NSArray *equation = entry[@"equation"];
+    NSCAssert(equation.count == 4, @"A practice fixture requires two operands, an operator and an answer.");
+    NSInteger first = [equation[0] integerValue], second = [equation[1] integerValue], answer = [equation[3] integerValue];
+    NSString *operation = equation[2];
+    if (!entry[@"story"]) return [[ArithmeticProblem alloc] initWithNumber1:first number2:second operator:operation answer:answer];
+
+    NSDictionary *group = entry[@"grouping"];
+    GroupingStoryContext *context = nil;
+    if (group) {
+        NSArray<NSString *> *meanings = @[@"buildEqualGroups", @"shareEqually", @"makeGroupsOf"];
+        NSUInteger meaning = [meanings indexOfObject:group[@"meaning"]];
+        NSCAssert(meaning != NSNotFound, @"Unknown practice fixture grouping.");
+        context = [[GroupingStoryContext alloc] initWithMeaning:(GroupingStoryMeaning)meaning itemName:group[@"item"]
+            itemUnit:group[@"itemUnit"] groupName:group[@"group"] answerUnit:entry[@"unit"]];
+    }
+    NSArray<NSNumber *> *fraction = entry[@"fraction"];
+    NSString *unknown = entry[@"unknown"];
+    return [[WordProblem alloc] initWithStory:entry[@"story"] templateID:entry[@"id"] grade:[entry[@"grade"] integerValue]
+        number1:first number2:second operator:operation answer:answer unit:entry[@"unit"] details:(WordProblemDetails){
+            .missingAddend = [unknown isEqualToString:@"addend"], .missingSubtrahend = [unknown isEqualToString:@"subtrahend"],
+            .missingMinuend = [unknown isEqualToString:@"minuend"], .remainder = [entry[@"remainder"] integerValue],
+            .number3 = [entry[@"third"] integerValue], .operator2 = entry[@"secondOperation"], .intermediate = [entry[@"intermediate"] integerValue],
+            .isFractionAnswer = fraction != nil, .answerNumerator = fraction[0].integerValue, .answerDenominator = fraction[1].integerValue,
+            .groupingContext = context
+        }];
+}
+
 - (NSArray *)debugFixtureQuestions {
     NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
     NSUInteger index = [arguments indexOfObject:@"-CalcuLaterScenario"];
     if (index == NSNotFound || index + 1 >= arguments.count) return nil;
-    NSString *scenario = arguments[index + 1];
-    if (self.kind == PracticeKindLesson && self.lesson.kind == LessonKindMakeTen
-        && ([scenario isEqualToString:@"make-ten-nine"] || [scenario isEqualToString:@"make-ten-eighteen"])) {
-        NSInteger a = [scenario isEqualToString:@"make-ten-nine"] ? 2 : 9;
-        return @[[[ArithmeticProblem alloc] initWithNumber1:a number2:9 operator:@"+" answer:a + 9]];
-    }
-    if (self.kind == PracticeKindLesson && self.lesson.kind == LessonKindBreakTen
-        && [scenario isEqualToString:@"break-ten-nine"]) {
-        return @[[[ArithmeticProblem alloc] initWithNumber1:18 number2:9 operator:@"-" answer:9]];
-    }
-    if (self.kind == PracticeKindStory && [scenario isEqualToString:@"remainder"]) {
-        return @[[[WordProblem alloc] initWithStory:@"有 23 顆糖果，每 4 顆裝成一包，可以裝滿幾包？"
-            templateID:@"quality.remainder" grade:3 number1:23 number2:4 operator:@"÷" answer:5 unit:@"包"
-            missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:3
-            number3:0 operator2:nil intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0]];
-    }
-    if (self.kind == PracticeKindStory && ([scenario isEqualToString:@"sharing"] || [scenario isEqualToString:@"packing"]
-        || [scenario isEqualToString:@"groups"])) {
-        BOOL build = [scenario isEqualToString:@"groups"];
-        BOOL share = [scenario isEqualToString:@"sharing"];
-        GroupingStoryContext *context = [[GroupingStoryContext alloc]
-            initWithMeaning:build ? GroupingStoryMeaningBuildEqualGroups
-                : share ? GroupingStoryMeaningShareEqually : GroupingStoryMeaningMakeGroupsOf
-            itemName:@"糖果" itemUnit:@"顆" groupName:share ? @"個小朋友" : @"包"
-            answerUnit:build || share ? @"顆" : @"包"];
-        NSString *story = build ? @"每包有 3 顆糖果，4 包糖果一共有幾顆？"
-            : share ? @"有 23 顆糖果，平均分給 4 個小朋友，每個小朋友最多可以分到幾顆？"
-                    : @"有 23 顆糖果，每 4 顆裝成一包，可以裝滿幾包？";
-        return @[[[WordProblem alloc] initWithStory:story templateID:[@"quality." stringByAppendingString:scenario]
-            grade:build ? 2 : 3 number1:build ? 3 : 23 number2:4 operator:build ? @"×" : @"÷"
-            answer:build ? 12 : 5 unit:build || share ? @"顆" : @"包"
-            missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:build ? 0 : 3
-            number3:0 operator2:nil intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0
-            groupingContext:context strategyText:nil]];
-    }
-    if (self.kind == PracticeKindDrill && [scenario isEqualToString:@"division-meanings"]) {
-        return @[[[ArithmeticProblem alloc] initWithNumber1:12 number2:3 operator:@"÷" answer:4]];
-    }
-    if (self.kind == PracticeKindDrill && [scenario isEqualToString:@"writing-four-operations"]) {
-        NSArray<NSArray *> *rows = @[
-            @[@345, @87, @"+", @432], @[@500, @128, @"-", @372],
-            @[@98, @7, @"×", @686], @[@34, @12, @"×", @408], @[@9, @1000, @"×", @9000],
-            @[@156, @3, @"÷", @52], @[@1005, @5, @"÷", @201], @[@540, @60, @"÷", @9],
-        ];
-        NSMutableArray<ArithmeticProblem *> *questions = [NSMutableArray array];
-        for (NSArray *row in rows) {
-            [questions addObject:[[ArithmeticProblem alloc] initWithNumber1:[row[0] integerValue]
-                number2:[row[1] integerValue] operator:row[2] answer:[row[3] integerValue]]];
-        }
-        return questions;
-    }
-    if (self.kind == PracticeKindStory && [scenario isEqualToString:@"fraction"]) {
-        return @[[[WordProblem alloc] initWithStory:@"一張色紙平均分成 4 等份，塗上其中 1 份。塗色的部分是整張色紙的幾分之幾？"
-            templateID:@"quality.fraction" grade:3 number1:1 number2:4 operator:@"/" answer:1 unit:@""
-            missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0
-            number3:0 operator2:nil intermediate:0 isFractionAnswer:YES answerNumerator:1 answerDenominator:4]];
-    }
-    if (self.kind == PracticeKindStory && [scenario isEqualToString:@"writing-relations"]) {
-        return @[
-            [[WordProblem alloc] initWithStory:@"有 27 顆糖果，又拿到 15 顆，一共有幾顆？"
-                templateID:@"writing.ordinary" grade:1 number1:27 number2:15 operator:@"+" answer:42 unit:@"顆"],
-            [[WordProblem alloc] initWithStory:@"原本有一些糖果，又拿到 5 顆，現在有 13 顆。原本有幾顆？"
-                templateID:@"writing.missing-addend" grade:1 number1:13 number2:5 operator:@"-" answer:8 unit:@"顆"
-                missingAddend:YES missingSubtrahend:NO missingMinuend:NO remainder:0 number3:0 operator2:nil
-                intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0],
-            [[WordProblem alloc] initWithStory:@"原本有 13 顆糖果，送出一些，還有 5 顆。送出幾顆？"
-                templateID:@"writing.missing-subtrahend" grade:1 number1:13 number2:5 operator:@"-" answer:8 unit:@"顆"
-                missingAddend:NO missingSubtrahend:YES missingMinuend:NO remainder:0 number3:0 operator2:nil
-                intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0],
-            [[WordProblem alloc] initWithStory:@"原本有一些糖果，送出 5 顆後還有 8 顆。原本有幾顆？"
-                templateID:@"writing.missing-minuend" grade:1 number1:5 number2:8 operator:@"+" answer:13 unit:@"顆"
-                missingAddend:NO missingSubtrahend:NO missingMinuend:YES remainder:0 number3:0 operator2:nil
-                intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0],
-            [[WordProblem alloc] initWithStory:@"有 100 元，買文具花了 30 元，再買點心花了 20 元。還有幾元？"
-                templateID:@"writing.two-step" grade:2 number1:100 number2:30 operator:@"-" answer:50 unit:@"元"
-                missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0 number3:20 operator2:@"-"
-                intermediate:70 isFractionAnswer:NO answerNumerator:0 answerDenominator:0],
-        ];
-    }
-    if (self.kind == PracticeKindDrill && [scenario isEqualToString:@"carry"]) {
-        return @[[[ArithmeticProblem alloc] initWithNumber1:27 number2:15 operator:@"+" answer:42]];
-    }
-    if (self.kind == PracticeKindDrill && [scenario isEqualToString:@"borrow"]) {
-        return @[[[ArithmeticProblem alloc] initWithNumber1:500 number2:128 operator:@"-" answer:372]];
-    }
-    return nil;
+    NSString *mode;
+    if (self.kind == PracticeKindStory) mode = @"story";
+    else if (self.kind == PracticeKindDrill) mode = @"drill";
+    else if (self.lesson.kind == LessonKindMakeTen) mode = @"makeTen";
+    else if (self.lesson.kind == LessonKindBreakTen) mode = @"breakTen";
+    else return nil;
+
+    static NSDictionary *catalog;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"PracticeFixtures" withExtension:@"plist"];
+        NSAssert(url, @"Debug builds require PracticeFixtures.plist.");
+        catalog = [NSDictionary dictionaryWithContentsOfURL:url error:nil];
+        NSAssert(catalog, @"Unable to load the practice fixtures.");
+    });
+    NSArray<NSDictionary *> *fixtures = catalog[mode][arguments[index + 1]];
+    if (!fixtures) return nil;
+    NSMutableArray *questions = [NSMutableArray arrayWithCapacity:fixtures.count];
+    for (NSDictionary *entry in fixtures) [questions addObject:PracticeFixtureQuestion(entry)];
+    return questions;
 }
 #endif
 
 - (id (^)(id))questionProvider {
+    if (self.kind == PracticeKindStory) return [WordProblemGenerator questionProviderForGrade:self.grade];
     SettingsManager *settings = SettingsManager.sharedInstance;
-    BOOL story = self.kind == PracticeKindStory;
-    NSInteger grade = self.grade;
-    DrillTier tier = (DrillTier)settings.drillTier;
-    BOOL addition = settings.operationAddition;
-    BOOL subtraction = settings.operationSubtraction;
-    BOOL multiplication = settings.operationMultiplication;
-    BOOL division = settings.operationDivision;
-    return ^id(id previous) {
-        if (story) {
-            WordProblem *last = previous;
-            return [WordProblemGenerator generateForGrade:grade excludingTemplate:last.templateID];
-        }
-        ArithmeticProblem *last = previous;
-        ArithmeticProblem *problem;
-        for (NSUInteger attempt = 0; attempt < 12; attempt++) {
-            problem = [ProblemGenerator generateForTier:tier allowAddition:addition allowSubtraction:subtraction
-                allowMultiplication:multiplication allowDivision:division];
-            if (!last || problem.number1 != last.number1 || problem.number2 != last.number2
-                || ![problem.operatorSymbol isEqualToString:last.operatorSymbol]) {
-                break;
-            }
-        }
-        return problem;
-    };
+    return [ProblemGenerator questionProviderForTier:(DrillTier)settings.drillTier
+        allowAddition:settings.operationAddition allowSubtraction:settings.operationSubtraction
+        allowMultiplication:settings.operationMultiplication allowDivision:settings.operationDivision];
 }
-- (NSArray *)newQuestions {
-    if (self.lesson) return [self.lesson generateSessionProblems];
-    NSMutableArray *questions = [NSMutableArray arrayWithCapacity:10];
-    id (^provider)(id) = [self questionProvider];
-    for (NSUInteger i = 0; i < 10; i++) {
-        [questions addObject:provider(questions.lastObject)];
-    }
-    return questions;
-}
+
 - (void)beginNewRun {
-    self.reviewRun = NO;
+    NSArray *questions = nil;
 #if DEBUG
-    NSArray *fixture = [self debugFixtureQuestions];
-    if (fixture) {
-        [self beginQuestions:fixture];
+    questions = [self debugFixtureQuestions];
+#endif
+    if (!questions && self.lesson) questions = [self.lesson generateSessionProblems];
+    if (questions) {
+        [self beginSession:[[PracticeSession alloc] initWithQuestions:questions] review:NO];
         return;
     }
-#endif
-    if (!self.lesson && SettingsManager.sharedInstance.unlimitedPractice) {
-        self.session = [[PracticeSession alloc] initWithQuestionProvider:[self questionProvider]];
-        [self beginSession];
-    } else {
-        [self beginQuestions:[self newQuestions]];
+    id (^provider)(id) = [self questionProvider];
+    if (SettingsManager.sharedInstance.unlimitedPractice) {
+        [self beginSession:[[PracticeSession alloc] initWithQuestionProvider:provider] review:NO];
+        return;
     }
+    NSMutableArray *batch = [NSMutableArray arrayWithCapacity:10];
+    for (NSUInteger i = 0; i < 10; i++) [batch addObject:provider(batch.lastObject)];
+    [self beginSession:[[PracticeSession alloc] initWithQuestions:batch] review:NO];
 }
-- (void)beginQuestions:(NSArray *)questions {
-    self.session = [[PracticeSession alloc] initWithQuestions:questions];
-    [self beginSession];
-}
-- (void)beginSession {
+
+- (void)beginSession:(PracticeSession *)session review:(BOOL)review {
+    self.session = session;
+    self.reviewRun = review;
     self.correctStreak = 0;
-    self.showingSummary = NO;
-    [self.summaryScroll removeFromSuperview]; self.summaryScroll = nil;
-    self.scroll.hidden = NO;
-    self.tray.hidden = NO;
-    self.helpButton.hidden = NO;
-    if (self.writingMode) {
-        self.paperHost.hidden = NO;
-        self.writingTools.hidden = NO;
-        self.paperButton.hidden = NO;
-        self.writingSpeakButton.hidden = NO;
-    }
-    [self loadCurrentQuestion];
+    [self.summaryScroll removeFromSuperview];
+    self.summaryScroll = nil;
+    [self updateWorkspaceVisibility];
+    if (!self.intro) [self loadCurrentQuestion];
 }
-- (WordProblem *)wordProblem {
-    id question = self.session.currentQuestion;
-    return [question isKindOfClass:WordProblem.class] ? question : nil;
-}
+
 - (ArithmeticProblem *)arithmeticProblem {
-    return self.wordProblem ? self.wordProblem.toArithmeticProblem : self.session.currentQuestion;
+    if (!self.preparedProblem) self.preparedProblem = self.wordProblem ? self.wordProblem.toArithmeticProblem : self.session.currentQuestion;
+    return self.preparedProblem;
 }
 - (NSString *)equationRevealing:(BOOL)reveal {
     if (self.wordProblem) return [self.wordProblem equationTextRevealingAnswer:reveal];
     ArithmeticProblem *p = self.arithmeticProblem;
-    NSString *op = [p.operatorSymbol isEqualToString:@"-"] ? @"−" : p.operatorSymbol;
-    return [NSString stringWithFormat:@"%ld %@ %ld = %@", (long)p.number1, op, (long)p.number2,
-        reveal ? [@(p.answer) stringValue] : @"?"];
+    return ArithmeticEquation(p.number1, p.operatorSymbol, p.number2, reveal ? @(p.answer).stringValue : @"?");
 }
+- (BOOL)isLastQuestion {
+    return !self.session.unlimited && self.session.currentIndex + 1 == self.session.questions.count;
+}
+
+- (void)updateAnswerPresentationAfterResult:(NSNumber *)correct {
+    if (correct && !self.writingMode) {
+        if (!self.feedbackScroll) [self buildAnswerFeedback];
+        BOOL success = correct.boolValue;
+        if (!success) [self.mcq revealCorrectChoice];
+        [self.feedbackScroll setContentOffset:CGPointZero animated:NO];
+        self.feedbackTitle.text = success ? @"答對了！" : @"這一題，一起學會了";
+        self.feedbackDetail.text = self.session.usedHelp ? @"會找方法，也是一種進步。準備好再往下走。"
+            : self.session.attempts > 1 ? @"你再試了一次，找到答案了。" : @"把答案看清楚，準備好了再繼續。";
+        self.statusLabel.text = success ? [NSString stringWithFormat:@"答對了！連對 ×%ld", (long)self.correctStreak]
+            : @"慢慢來，做法可以再看一次。";
+        [self.nextButton setTitle:[self isLastQuestion] ? @"看看這次收穫" : @"我懂了，下一題" forState:UIControlStateNormal];
+    }
+    BOOL resolved = self.session.awaitingNext;
+    BOOL showsEquation = !self.wordProblem || self.equationRevealed || resolved;
+    self.equationLabel.text = showsEquation ? [self equationRevealing:resolved] : @"";
+    self.equationLabel.hidden = !showsEquation;
+    self.equationButton.hidden = showsEquation;
+    if (self.mcq.hidden != resolved) self.mcq.hidden = resolved;
+    self.feedbackScroll.hidden = !resolved;
+    if (self.writingMode) [self updateWritingControlsForWidth:WritingControlWidth(self.view.safeAreaLayoutGuide.layoutFrame.size)];
+    [self.view setNeedsLayout];
+    if (correct) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,
+        self.writingMode ? self.equationLabel : self.feedbackTitle);
+}
+
 - (void)loadCurrentQuestion {
     if (self.session.finished) { [self showSummary]; return; }
     [SpeechManager.sharedInstance stop];
+    id question = self.session.currentQuestion;
+    WordProblem *word = self.wordProblem = [question isKindOfClass:WordProblem.class] ? question : nil;
+    self.preparedProblem = nil;
     self.equationRevealed = NO;
+    self.writtenMistakeHint = nil;
     self.progressLabel.text = self.session.unlimited
         ? [NSString stringWithFormat:@"第 %lu 題 · ∞", (unsigned long)self.session.currentIndex + 1]
         : [NSString stringWithFormat:@"%@第 %lu 題 · 共 %lu 題", self.reviewRun ? @"再練一次 · " : @"",
@@ -1127,104 +893,63 @@
         self.progress.hidden = self.session.unlimited;
         if (!self.session.unlimited) self.progress.progress = (float)self.session.currentIndex / self.session.questions.count;
         self.detailLabel.text = self.lesson ? self.lesson.title : self.kind == PracticeKindStory
-            ? [NSString stringWithFormat:@"%ld 年級 · 把數學用在生活裡", (long)self.grade]
+            ? [NSString stringWithFormat:@"%ld 年級", (long)self.grade]
             : [ProblemGenerator titleForTier:(DrillTier)SettingsManager.sharedInstance.drillTier];
         self.statusLabel.text = @"自己試試，不急著猜。";
         [self.mascot setEmotion:MascotEmotionIdle];
-        self.feedbackScroll.hidden = YES;
-        self.mcq.hidden = NO;
-    } else {
-        [self resetWritingPapers];
-        self.nextButton.hidden = YES;
-    }
-    self.problemLabel.text = [self equationRevealing:NO];
-    self.storyLabel.text = self.wordProblem.storyText;
-    self.equationLabel.text = @"";
-    self.equationLabel.hidden = YES;
-    if (!self.writingMode) self.equationButton.hidden = NO;
-    if (self.writingMode) self.checkWritingButton.hidden = NO;
-    if (!self.writingMode) {
-        WordProblem *word = self.wordProblem;
         if (word.isFractionAnswer) {
             NSInteger index = NSNotFound;
             NSArray *choices = [DistractorGenerator fractionChoicesForNumerator:word.answerNumerator
                 denominator:word.answerDenominator outCorrectIndex:&index];
             [self.mcq configureWithChoiceTitles:choices correctIndex:index];
         } else {
-            [self.mcq configureWithProblem:self.arithmeticProblem];
+            ArithmeticProblem *problem = self.arithmeticProblem;
+            if (self.lesson.usesWrittenMultiplication) {
+                problem = [problem copy];
+                self.writtenMistake = problem.auxiliaryDistractor = [DistractorGenerator writtenMultiplicationErrorForProblem:problem];
+                self.writtenMistakeHint = problem.number2 >= 10 ? @"再看看十位那一列要從哪一欄開始寫。"
+                    : ArithmeticUnitsDigit(problem.number1) * problem.number2 >= 10
+                    ? @"個位算出的進位，有加進十位嗎？" : @"想想看，十位是幾個十？";
+            }
+            [self.mcq configureWithProblem:problem];
         }
+    } else {
+        [self resetWritingPapers];
     }
+    self.storyLabel.text = word.storyText;
     [self.scroll setContentOffset:CGPointZero animated:NO];
-    [self.view setNeedsLayout];
-    if (self.wordProblem && SettingsManager.sharedInstance.soundEffectsEnabled && !UIAccessibilityIsVoiceOverRunning()) {
+    [self updateAnswerPresentationAfterResult:nil];
+    if (word && SettingsManager.sharedInstance.soundEffectsEnabled && !UIAccessibilityIsVoiceOverRunning()) {
         [self speakQuestion];
     }
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,
-        self.wordProblem ? self.storyLabel : self.problemLabel);
+        word ? self.storyLabel : self.equationLabel);
 }
 
 - (void)mcqView:(MultipleChoiceAnswerView *)view didChoose:(NSInteger)value result:(MCQResult)result {
-    if (![self.session submitCorrect:result == MCQResultCorrect]) return;
-    if (result == MCQResultCorrect) {
-        self.correctStreak++;
-        [SoundManager.sharedInstance play:self.correctStreak % 5 == 0 ? SoundEffectCheer : SoundEffectCorrect];
-        [self.mascot setEmotion:MascotEmotionHappy];
-        [self showResolvedCorrect:YES];
-        return;
-    }
-    self.correctStreak = 0;
-    [SoundManager.sharedInstance play:SoundEffectWrong];
-    [self.mascot setEmotion:MascotEmotionThinking];
-    self.statusLabel.text = @"沒關係，再想想看。";
+    BOOL correct = result == MCQResultCorrect;
+    if (![self.session submitCorrect:correct]) return;
+    self.correctStreak = correct ? self.correctStreak + 1 : 0;
+    SoundEffect feedback = !correct ? SoundEffectWrong : self.correctStreak % 5 == 0 ? SoundEffectCheer : SoundEffectCorrect;
+    [SoundManager.sharedInstance play:feedback];
+    [self.mascot setEmotion:correct ? MascotEmotionHappy : MascotEmotionThinking];
     if (self.session.awaitingNext) {
-        [self showResolvedCorrect:NO];
-    } else if (self.session.attempts == 2) {
-        self.statusLabel.text = @"我們一起看看做法，再回來試試。";
-        [self helpTapped];
-    } else {
-        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.statusLabel.text);
-    }
-}
-- (void)showResolvedCorrect:(BOOL)correct {
-    if (self.writingMode) {
-        self.checkWritingButton.hidden = YES;
-        self.nextButton.hidden = NO;
-        [self updateWritingControls];
-        self.problemLabel.text = [self equationRevealing:YES];
-        if (self.wordProblem) {
-            self.equationLabel.text = [self equationRevealing:YES];
-            self.equationLabel.hidden = NO;
-            [self updateWritingPaperMenu];
-        }
-        [self.view setNeedsLayout];
-        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,
-            self.wordProblem ? self.equationLabel : self.problemLabel);
+        [self updateAnswerPresentationAfterResult:@(correct)];
         return;
     }
-    [self.mcq revealCorrectChoice];
-    self.mcq.hidden = YES;
-    self.feedbackScroll.hidden = NO;
-    [self.feedbackScroll setContentOffset:CGPointZero animated:NO];
-    self.feedbackTitle.text = correct ? @"答對了！" : @"這一題，一起學會了";
-    self.feedbackDetail.text = self.session.usedHelp ? @"會找方法，也是一種進步。準備好再往下走。"
-        : self.session.attempts > 1 ? @"你再試了一次，找到答案了。" : @"把答案看清楚，準備好了再繼續。";
-    self.statusLabel.text = correct ? [NSString stringWithFormat:@"答對了！連對 ×%ld", (long)self.correctStreak]
-        : @"慢慢來，做法可以再看一次。";
-    NSString *next = !self.session.unlimited && self.session.currentIndex + 1 == self.session.questions.count
-        ? @"看看這次收穫" : @"我懂了，下一題";
-    [self.nextButton setTitle:next forState:UIControlStateNormal];
-    self.problemLabel.text = [self equationRevealing:YES];
-    if (self.wordProblem) {
-        self.equationLabel.text = [self equationRevealing:YES];
-        self.equationLabel.hidden = NO;
-        self.equationButton.hidden = YES;
-    }
-    [self.view setNeedsLayout];
-    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.feedbackTitle);
+    BOOL needsHelp = self.session.attempts == 2;
+    NSString *hint = value == self.writtenMistake ? self.writtenMistakeHint : nil;
+    self.statusLabel.text = needsHelp ? @"我們一起看看做法，再回來試試。" : (hint ?: @"沒關係，再想想看。");
+    if (needsHelp) [self helpTapped];
+    else UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.statusLabel.text);
 }
-- (void)nextTapped {
-    if (![self.session advance]) return;
-    [self loadCurrentQuestion];
+
+- (void)primaryAnswerTapped {
+    if ([self.session advance]) [self loadCurrentQuestion];
+    else if (self.writingMode && !self.session.awaitingNext && !self.session.finished) {
+        [self.session revealAnswer];
+        [self updateAnswerPresentationAfterResult:@NO];
+    }
 }
 #if DEBUG
 - (NSString *)helpPresentationIdentity:(UIViewController *)controller {
@@ -1232,7 +957,7 @@
         (__bridge void *)controller] : @"none";
 }
 - (void)recordHelpPresentationEvent:(NSString *)event destination:(UIViewController *)destination {
-    if (!self.helpPresentationDiagnosticsEnabled) return;
+    if (!self.helpPresentationEvents) return;
     UIViewController *presented = self.presentedViewController;
     UIViewController *presenting = self.presentingViewController;
     UIView *practiceView = self.viewIfLoaded;
@@ -1255,19 +980,17 @@
     // A bounded, opt-in observation, not a delivery guarantee or a completion signal.
     while (self.helpPresentationEvents.count > 24) {
         [self.helpPresentationEvents removeObjectAtIndex:0];
-        self.helpPresentationDroppedEvents += 1;
     }
     NSString *trace;
     while (YES) {
+        NSUInteger dropped = self.helpPresentationSequence - self.helpPresentationEvents.count;
         trace = [NSString stringWithFormat:
             @"help-presentation-trace-v1 seen=%lu retained=%lu dropped=%lu status=%@\n%@",
             (unsigned long)self.helpPresentationSequence, (unsigned long)self.helpPresentationEvents.count,
-            (unsigned long)self.helpPresentationDroppedEvents,
-            self.helpPresentationDroppedEvents ? @"truncated-inconclusive" : @"retained-events-only",
+            (unsigned long)dropped, dropped ? @"truncated-inconclusive" : @"retained-events-only",
             [self.helpPresentationEvents componentsJoinedByString:@"\n"]];
         if ([trace lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 16 * 1024) break;
         [self.helpPresentationEvents removeObjectAtIndex:0];
-        self.helpPresentationDroppedEvents += 1;
     }
     self.scroll.accessibilityValue = trace;
     // Never load a destination view, change accessibility membership, or force layout.
@@ -1278,33 +1001,27 @@
 #if DEBUG
     [self recordHelpPresentationEvent:@"helpTapped-entry" destination:nil];
 #endif
-    if (!self.session.currentQuestion || self.presentedViewController || self.showingSummary) {
+    BOOL allowed = self.session.currentQuestion && !self.presentedViewController && !self.showingSummary;
 #if DEBUG
-        [self recordHelpPresentationEvent:@"guard-rejected" destination:nil];
+    [self recordHelpPresentationEvent:allowed ? @"guard-passed" : @"guard-rejected" destination:nil];
 #endif
-        return;
-    }
-#if DEBUG
-    [self recordHelpPresentationEvent:@"guard-passed" destination:nil];
-#endif
+    if (!allowed) return;
     [self.session markHelpUsed];
     [SpeechManager.sharedInstance stop];
     ArithmeticProblem *problem = self.arithmeticProblem;
-    BOOL strategyLesson = self.lesson && (self.lesson.kind == LessonKindMakeTen || self.lesson.kind == LessonKindBreakTen);
+    BOOL written = self.lesson.usesWrittenMultiplication;
+    WordProblem *word = written ? nil : self.wordProblem;
     BOOL needsPlaceValue = MAX(problem.number1, MAX(problem.number2, problem.answer)) > 20;
-    UIViewController *explanation;
-    if ([GroupingTeachingViewController supportsProblem:problem wordProblem:self.wordProblem]) {
-        explanation = [[GroupingTeachingViewController alloc] initWithProblem:problem wordProblem:self.wordProblem];
-    } else if (needsPlaceValue && !strategyLesson && [VerticalTeachingViewController supportsProblem:problem wordProblem:self.wordProblem]) {
-        explanation = [[VerticalTeachingViewController alloc] initWithProblem:problem wordProblem:self.wordProblem];
-    } else {
-        // Count small sets and retain the lesson's make-ten/break-ten strategy.
-        // A secondary entry lets learners connect those pictures to the columns.
+    UIViewController *explanation = written ? nil : [GroupingTeachingViewController controllerForProblem:problem wordProblem:word];
+    if (!explanation && !written && needsPlaceValue) {
+        explanation = [[VerticalTeachingViewController alloc] initWithProblem:problem wordProblem:word];
+    }
+    if (!explanation) {
         explanation = [[ExplanationViewController alloc]
-            initWithArithmeticProblem:problem wordProblem:self.wordProblem lesson:self.lesson];
+            initWithArithmeticProblem:problem wordProblem:word lesson:self.lesson];
     }
 #if DEBUG
-    if (self.helpPresentationDiagnosticsEnabled) {
+    if (self.helpPresentationEvents) {
         if ([explanation isKindOfClass:ExplanationViewController.class]) {
             ExplanationViewController *observedExplanation = (ExplanationViewController *)explanation;
             self.helpDiagnosticExplanation = observedExplanation;
@@ -1325,14 +1042,11 @@
 - (void)revealEquation {
     if (!self.wordProblem || self.equationRevealed) return;
     self.equationRevealed = YES;
-    self.equationLabel.text = [self equationRevealing:self.session.awaitingNext];
-    self.equationLabel.hidden = NO;
-    if (self.writingMode) [self updateWritingPaperMenu];
-    else self.equationButton.hidden = YES;
+    [self updateAnswerPresentationAfterResult:nil];
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.equationLabel);
 }
 - (void)speakQuestion { [SpeechManager.sharedInstance speak:self.wordProblem.storyText ?: [self equationRevealing:NO]]; }
-- (void)updateWritingGuide {
+- (void)updateWritingGuideFrom:(CGRect)previous manually:(BOOL)manual {
     self.guideBar.hidden = self.canvas.guideStepCount == 0;
     BOOL changed = ![self.guideLabel.text isEqualToString:self.canvas.guidePrompt];
     self.guideLabel.text = self.canvas.guidePrompt;
@@ -1340,50 +1054,37 @@
     self.guideLabel.accessibilityValue = self.canvas.guideCompleted ? @"引導已完成"
         : [NSString stringWithFormat:@"第 %lu 步，共 %lu 步",
             (unsigned long)self.canvas.guideStepIndex + 1, (unsigned long)self.canvas.guideStepCount];
-    [self updateWritingTargetAndNavigation];
     BOOL enabled = SettingsManager.sharedInstance.handwritingGuideOptions != 0;
-    [self updateWritingControls];
     self.guideToggle.accessibilityValue = enabled ? @"開啟，可調整個別引導" : @"全部關閉";
     self.guideToggle.accessibilityTraits = UIAccessibilityTraitButton
         | (enabled ? UIAccessibilityTraitSelected : 0);
     [self.view setNeedsLayout];
+    if (!CGRectIsNull(previous)) {
+        if (self.canvas.hasActiveStroke) self.pendingGuideFocus = previous;
+        else [self scrollWritingGuideFrom:manual ? CGRectNull : previous];
+    }
+    [self updateWritingTargetAndNavigation];
 }
-- (void)previousWritingGuide {
-    CGRect previous = self.canvas.guideFocusRect;
-    if (![self.canvas previousGuide]) return;
-    [self publishWritingGuideAdvanceFromRect:previous automatically:NO];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.canvas.guidePrompt);
-}
-- (void)nextWritingGuide {
-    if ([self writingTargetNeedsReveal]) {
-        [self revealWritingTarget];
+- (void)writingGuideTapped:(UIButton *)sender {
+    BOOL forward = sender == self.guideNext;
+    if (forward && self.activeWritingPaper.needsGuideReveal) {
+        [self scrollWritingGuideFrom:CGRectNull];
         return;
     }
     CGRect previous = self.canvas.guideFocusRect;
-    if (![self.canvas advanceGuide]) return;
-    [self publishWritingGuideAdvanceFromRect:previous automatically:NO];
+    BOOL changed = forward ? [self.canvas advanceGuide] : [self.canvas previousGuide];
+    if (!changed) return;
+    [self updateWritingGuideFrom:previous manually:YES];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.canvas.guidePrompt);
 }
 - (void)undo { [self.canvas undoLastStroke]; }
 - (void)clear { [self.canvas clearCanvas]; }
-- (void)checkWriting {
-    if (self.session.awaitingNext || self.session.finished) return;
-    [self.session revealAnswer];
-    [self showResolvedCorrect:NO];
-}
-
 - (void)showIntro {
     self.intro = [[LessonIntroView alloc] initWithLesson:self.lesson];
     self.intro.delegate = self;
-    self.intro.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.intro];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.intro.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:12],
-        [self.intro.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16],
-        [self.intro.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
-        [self.intro.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
-    ]];
-    self.scroll.hidden = YES; self.tray.hidden = YES; self.helpButton.hidden = YES;
+    ChildMountView(self.intro, self.view, self.toolbar.bottomAnchor, self.view.safeAreaLayoutGuide,
+        NSDirectionalEdgeInsetsMake(12, 16, 12, 16));
+    [self updateWorkspaceVisibility];
     [self.view layoutIfNeeded];
     [self.intro play];
 }
@@ -1391,120 +1092,101 @@
     [introView stopPlayback];
     [introView removeFromSuperview];
     self.intro = nil;
-    self.scroll.hidden = NO; self.tray.hidden = NO; self.helpButton.hidden = NO;
+    [self setupWorkspace];
+    [self updateWorkspaceVisibility];
     [self loadCurrentQuestion];
 #if DEBUG
     [self recordHelpPresentationEvent:@"intro-returned" destination:nil];
 #endif
 }
 
+- (void)updateWorkspaceVisibility {
+    BOOL visible = !self.intro && !self.showingSummary;
+    self.workspace.hidden = !visible;
+    self.helpButton.hidden = !visible;
+    self.paperTools.alpha = visible ? 1 : 0;
+}
+
+- (BOOL)showingSummary { return self.summaryScroll != nil; }
+
+- (UILabel *)appendSummaryLine:(NSString *)text
+                          size:(CGFloat)size
+                        weight:(UIFontWeight)weight
+                         stack:(UIStackView *)stack {
+    UILabel *label = PracticeLabel(size, weight, nil);
+    label.text = text;
+    label.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:label];
+    return label;
+}
+
 - (void)showSummary {
     if (self.showingSummary) return;
-    self.showingSummary = YES;
+    UIStackView *stack = [ChildUI scrollingColumnInView:self.view below:self.toolbar.bottomAnchor];
+    self.summaryScroll = (UIScrollView *)stack.superview;
+    self.summaryScroll.accessibilityIdentifier = @"session.summary";
+    stack.spacing = 20;
+
     [SpeechManager.sharedInstance stop];
     [PracticeProgressStore.sharedInstance recordFinishedSession:self.session];
     if (self.lesson && !self.reviewRun) {
         [LessonProgressStore.sharedInstance recordLessonID:self.lesson.lessonID
             correct:self.session.independentCount outOf:self.session.questions.count];
     }
-    self.scroll.hidden = YES; self.tray.hidden = YES; self.helpButton.hidden = YES;
-    if (self.writingMode) {
-        [self.activeWritingPaper.viewport removeFromSuperview];
-        self.paperHost.hidden = YES;
-        self.guideBar.hidden = YES;
-        self.writingTools.hidden = YES;
-        self.paperButton.hidden = YES;
-        self.writingSpeakButton.hidden = YES;
-    }
-    self.summaryScroll = [[UIScrollView alloc] init];
-    self.summaryScroll.translatesAutoresizingMaskIntoConstraints = NO;
-    self.summaryScroll.accessibilityIdentifier = @"session.summary";
-    [self.view addSubview:self.summaryScroll];
-    UIStackView *stack = [self verticalStack];
-    stack.spacing = 20;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.summaryScroll addSubview:stack];
-    NSLayoutConstraint *width = [stack.widthAnchor constraintEqualToAnchor:self.summaryScroll.frameLayoutGuide.widthAnchor constant:-40];
-    width.priority = 999;
-    [NSLayoutConstraint activateConstraints:@[
-        [self.summaryScroll.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor constant:16],
-        [self.summaryScroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
-        [self.summaryScroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
-        [self.summaryScroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
-        [self.summaryScroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.summaryScroll.frameLayoutGuide.widthAnchor],
-        [stack.topAnchor constraintEqualToAnchor:self.summaryScroll.contentLayoutGuide.topAnchor constant:20],
-        [stack.bottomAnchor constraintEqualToAnchor:self.summaryScroll.contentLayoutGuide.bottomAnchor constant:-24],
-        [stack.centerXAnchor constraintEqualToAnchor:self.summaryScroll.frameLayoutGuide.centerXAnchor],
-        [stack.widthAnchor constraintLessThanOrEqualToConstant:600], width,
-        [stack.widthAnchor constraintLessThanOrEqualToAnchor:self.summaryScroll.frameLayoutGuide.widthAnchor constant:-40],
-    ]];
-    UILabel *heading = [self labelWithSize:32 weight:UIFontWeightBold];
-    heading.text = self.reviewRun ? @"再練一次，又進步了！" : @"今天又多會了一點！";
-    heading.textAlignment = NSTextAlignmentCenter;
+    [self updateWorkspaceVisibility];
+    [self.activeWritingPaper removeFromSuperview];
+    NSString *headingText = self.reviewRun ? @"再練一次，又進步了！" : @"今天又多會了一點！";
+    UILabel *heading = [self appendSummaryLine:headingText size:32 weight:UIFontWeightBold stack:stack];
     heading.accessibilityTraits |= UIAccessibilityTraitHeader;
-    [stack addArrangedSubview:heading];
-    UILabel *complete = [self labelWithSize:23 weight:UIFontWeightSemibold];
-    complete.text = [NSString stringWithFormat:@"完成 %lu 題，給自己拍拍手。", (unsigned long)self.session.completedCount];
-    complete.textAlignment = NSTextAlignmentCenter;
-    [stack addArrangedSubview:complete];
-    UILabel *results = [self labelWithSize:22 weight:UIFontWeightMedium];
-    results.text = self.writingMode ? [NSString stringWithFormat:@"對照做法 %lu 題\n手寫答案由你自己確認。", (unsigned long)self.session.completedCount]
+    [self appendSummaryLine:[NSString stringWithFormat:@"完成 %lu 題，給自己拍拍手。", (unsigned long)self.session.completedCount]
+                       size:23 weight:UIFontWeightSemibold stack:stack];
+    NSString *resultText = self.writingMode
+        ? [NSString stringWithFormat:@"對照做法 %lu 題\n手寫答案由你自己確認。", (unsigned long)self.session.completedCount]
         : [NSString stringWithFormat:@"自己解開  %lu 題\n再試成功  %lu 題\n一起學會  %lu 題",
             (unsigned long)self.session.independentCount, (unsigned long)self.session.retriedCount,
             (unsigned long)self.session.guidedCount];
-    results.textAlignment = NSTextAlignmentCenter;
+    UILabel *results = [self appendSummaryLine:resultText size:22 weight:UIFontWeightMedium stack:stack];
     results.accessibilityIdentifier = @"session.results";
-    [stack addArrangedSubview:results];
     if (self.lesson) {
         NSInteger best = [LessonProgressStore.sharedInstance starsForLessonID:self.lesson.lessonID];
-        UILabel *bestLabel = [self labelWithSize:18 weight:UIFontWeightMedium];
-        bestLabel.text = [NSString stringWithFormat:@"最佳紀錄：%ld 顆星\n這次自己解開 %lu / %lu 題", (long)best,
+        NSString *record = [NSString stringWithFormat:@"最佳紀錄：%ld 顆星\n這次自己解開 %lu / %lu 題", (long)best,
             (unsigned long)self.session.independentCount, (unsigned long)self.session.questions.count];
-        bestLabel.textAlignment = NSTextAlignmentCenter;
-        [stack addArrangedSubview:bestLabel];
+        [self appendSummaryLine:record size:18 weight:UIFontWeightMedium stack:stack];
     }
-    if (self.session.reviewQuestions.count && !self.writingMode) {
+    NSUInteger reviewCount = self.session.reviewQuestions.count;
+    if (reviewCount && !self.writingMode) {
         NSString *title = [NSString stringWithFormat:self.session.unlimited ? @"再練最近 %lu 題" : @"再練這 %lu 題",
-            (unsigned long)self.session.reviewQuestions.count];
-        ChildButton *review = [self button:title color:ChildUI.lavender action:@selector(retryQuestions)];
-        review.accessibilityIdentifier = @"session.review";
-        [stack addArrangedSubview:review];
+            (unsigned long)reviewCount];
+        [stack addArrangedSubview:[self button:title color:ChildUI.lavender action:@selector(retryQuestions) identifier:@"session.review"]];
     }
-    ChildButton *again = [self button:self.session.unlimited ? @"再來練習" : @"再來一小輪"
-        color:ChildUI.mintGreen action:@selector(beginNewRun)];
-    again.accessibilityIdentifier = @"session.again";
-    [stack addArrangedSubview:again];
-    [stack addArrangedSubview:[self button:@"先休息，回去看看" color:ChildUI.skyBlue action:@selector(dismissPractice)]];
+    [stack addArrangedSubview:[self button:self.session.unlimited ? @"再來練習" : @"再來一小輪"
+        color:ChildUI.mintGreen action:@selector(beginNewRun) identifier:@"session.again"]];
+    [stack addArrangedSubview:[self button:@"先休息，回去看看" color:ChildUI.skyBlue action:@selector(dismissPractice) identifier:nil]];
     [SoundManager.sharedInstance play:SoundEffectCheer];
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, heading);
 }
 - (void)retryQuestions {
     NSArray *questions = self.session.reviewQuestions;
     if (questions.count == 0) return;
-    self.reviewRun = YES;
-    [self beginQuestions:questions];
+    [self beginSession:[[PracticeSession alloc] initWithQuestions:questions] review:YES];
 }
 - (void)closeTapped {
     if (self.presentedViewController) return;
-    if (!self.showingSummary && self.session.unlimited) {
-        if (self.session.completedCount == 0) {
-            [self dismissPractice];
-        } else {
-            [self.session finish];
-            [self showSummary];
-        }
-        return;
-    }
-    if (!self.showingSummary && (self.session.currentIndex > 0 || self.session.attempts > 0 || self.session.usedHelp)) {
+    if (self.showingSummary) { [self dismissPractice]; return; }
+    if (self.session.unlimited && self.session.completedCount > 0) {
+        [self.session finish];
+        [self showSummary];
+    } else if (self.session.unlimited || !(self.session.currentIndex || self.session.attempts || self.session.usedHelp)) {
+        [self dismissPractice];
+    } else {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"先休息一下嗎？"
-            message:@"這一輪還沒完成。離開後，下次會開始新的一輪。"
-            preferredStyle:UIAlertControllerStyleAlert];
+            message:@"這一輪還沒完成。離開後，下次會開始新的一輪。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"繼續練習" style:UIAlertActionStyleCancel handler:nil]];
         __weak typeof(self) weakSelf = self;
         [alert addAction:[UIAlertAction actionWithTitle:@"先休息" style:UIAlertActionStyleDefault
             handler:^(UIAlertAction *action) { [weakSelf dismissPractice]; }]];
         [self presentViewController:alert animated:YES completion:nil];
-    } else [self dismissPractice];
+    }
 }
 - (void)dismissPractice {
     [SpeechManager.sharedInstance stop];
@@ -1516,8 +1198,22 @@
     [SpeechManager.sharedInstance stop];
     [self.intro stopPlayback];
 }
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [self.intro reframeSelectedSceneAfterTransition:coordinator];
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [SoundManager.sharedInstance prepare];
+    if (self.lesson.usesWrittenMultiplication && !self.showedMultiplicationExample) {
+        self.showedMultiplicationExample = YES;
+        NSInteger multiplier = self.lesson.kind == LessonKindTwoDigitByTwoDigit ? 13 : 3;
+        ArithmeticProblem *example = [[ArithmeticProblem alloc] initWithNumber1:24 number2:multiplier
+                                                                       operator:@"×" answer:24 * multiplier];
+        ExplanationViewController *teaching = [[ExplanationViewController alloc]
+            initWithArithmeticProblem:example wordProblem:nil lesson:self.lesson];
+        teaching.introductoryExample = YES;
+        [self presentViewController:teaching animated:YES completion:nil];
+    }
 }
 @end

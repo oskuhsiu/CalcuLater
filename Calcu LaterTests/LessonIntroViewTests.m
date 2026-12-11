@@ -10,13 +10,13 @@
 #import "ChildUIKit.h"
 
 @interface LessonIntroView (TeachingTests)
-- (void)renderStepAnimated:(BOOL)animated;
 - (SpeechManager *)speechManager;
 - (void)applyDotStateForStep:(NSInteger)step;
 - (void)frameNewStepScene:(CGRect)scene frames:(CGRect)frames counters:(CGRect)counters;
-- (NSArray *)makeTenTransferLegs;
+- (NSData *)makeTenTransferPlan;
 - (NSTimeInterval)makeTenTransferDuration;
-- (CGRect)makeTenTransferBounds:(NSArray *)legs;
+- (CGRect)makeTenTransferBounds:(NSData *)plan;
+- (void)enumerateTransferPlan:(NSData *)plan usingBlock:(void (^)(NSInteger, CGPoint, CGPoint, NSTimeInterval, NSTimeInterval, BOOL))visit;
 - (BOOL)prefersReducedMotion;
 - (BOOL)isRequiredActionVisible;
 - (void)validatePlaybackVisibility;
@@ -238,7 +238,7 @@
 
 - (void)settleIntro:(LessonIntroView *)intro atStep:(NSInteger)step {
     [intro setValue:@(step) forKey:@"step"];
-    [intro renderStepAnimated:NO];
+    [intro stopPlayback];
 }
 - (NSArray<UIView *> *)visibleDotsInIntro:(LessonIntroView *)intro {
     NSMutableArray *visible = [NSMutableArray array];
@@ -492,6 +492,16 @@
     }
 }
 
+- (NSArray<NSDictionary *> *)transferLegsForIntro:(LessonIntroView *)intro {
+    NSMutableArray<NSDictionary *> *legs = [NSMutableArray array];
+    [intro enumerateTransferPlan:[intro makeTenTransferPlan] usingBlock:^(NSInteger index, CGPoint from, CGPoint to,
+        NSTimeInterval start, NSTimeInterval duration, BOOL last) {
+        [legs addObject:@{@"dotIndex":@(index), @"fromCenter":[NSValue valueWithCGPoint:from],
+            @"toCenter":[NSValue valueWithCGPoint:to], @"startTime":@(start), @"duration":@(duration)}];
+    }];
+    return legs;
+}
+
 /// Evaluate the exact production keyframe schedule, including each hold and
 /// each leg, rather than interpolating only the two settled snapshots.
 - (NSArray<NSValue *> *)centersForLegs:(NSArray *)legs atTime:(NSTimeInterval)time source:(NSArray<NSValue *> *)source {
@@ -536,7 +546,7 @@
                     [self settleIntro:intro atStep:2];
                     NSArray<UIView *> *identities = [[intro valueForKey:@"dots"] copy];
                     NSArray<NSValue *> *source = [identities valueForKey:@"center"];
-                    NSArray *legs = [intro makeTenTransferLegs];
+                    NSArray *legs = [self transferLegsForIntro:intro];
                     XCTAssertGreaterThan(legs.count, 0u);
                     NSTimeInterval previousEnd = 0;
                     NSInteger previousIndex = a - 1;
@@ -600,7 +610,7 @@
         [self settleIntro:intro atStep:2];
         [intro goToNextStep];
         [self assertLastTransitionIsFramedBeforeItsTargetIsApplied:intro];
-        CGRect path = [intro makeTenTransferBounds:[intro makeTenTransferLegs]];
+        CGRect path = [intro makeTenTransferBounds:[intro makeTenTransferPlan]];
         XCTAssertTrue(CGRectContainsRect(intro.viewportSnapshots.lastObject.CGRectValue, path));
         XCTAssertFalse(intro.animatorExistedAtFraming);
         [self assertRequiredActionIsContainedInActualClips:intro];
@@ -706,7 +716,7 @@
             // immediately from the separately committed destination below.
             if (![self assertCommittedPresentationForDots:dots centers:source intro:intro
                 context:[fixture stringByAppendingString:@" initial source"]]) return;
-            NSArray *legs = [intro makeTenTransferLegs];
+            NSArray *legs = [self transferLegsForIntro:intro];
             for (NSString *playback in @[@"first play", @"Replay", @"Back then Next"]) {
                 if ([playback isEqualToString:@"Replay"]) [intro replayCurrentStep];
                 else {
@@ -1171,8 +1181,12 @@
     CLRecordingIntroView *intro = [[CLRecordingIntroView alloc] initWithProblem:[self problemA:2 b:9 make:YES]
         lesson:[self lessonAtIndex:3]];
     [self hostIntro:intro width:288 height:500];
-    [self settleIntro:intro atStep:3];
+    [self settleIntro:intro atStep:2];
     NSArray *identities = [[intro valueForKey:@"dots"] copy];
+    [intro.renderedSteps removeAllObjects];
+    [intro goToNextStep];
+    XCTAssertEqualObjects(intro.renderedSteps, (@[@2, @3]));
+    [intro stopPlayback];
     [intro.renderedSteps removeAllObjects]; [intro.snapshots removeAllObjects]; [intro.viewportSnapshots removeAllObjects];
     [intro replayCurrentStep];
     XCTAssertEqualObjects(intro.renderedSteps, (@[@2, @3]));
@@ -3162,9 +3176,22 @@
     self.intro = intro;
     XCTAssertNotNil(intro);
     XCTAssertGreaterThan(intro.bounds.size.height, 360);
-    XCTAssertNil([controller valueForKey:@"explanation"]);
-    XCTAssertNil([controller valueForKey:@"replayButton"]);
-    XCTAssertNil([controller valueForKey:@"visualHeight"]);
+    XCTAssertEqualWithAccuracy(CGRectGetMaxY(intro.frame), CGRectGetMaxY(controller.view.safeAreaLayoutGuide.layoutFrame) - 8, 0.5);
+    NSSet<NSString *> *separateExplanation = [NSSet setWithArray:@[@"explanation.steps", @"explanation.replay",
+        @"explanation.close", @"explanation.content"]];
+    NSMutableArray<UIView *> *views = [controller.view.subviews mutableCopy];
+    while (views.count) {
+        UIView *view = views.lastObject;
+        [views removeLastObject];
+        if (view == intro) continue;
+        if (view.accessibilityIdentifier) XCTAssertFalse([separateExplanation containsObject:view.accessibilityIdentifier]);
+        [views addObjectsFromArray:view.subviews];
+    }
+    for (NSLayoutConstraint *constraint in intro.constraints) {
+        BOOL fixedHeight = constraint.active && constraint.firstItem == intro && constraint.firstAttribute == NSLayoutAttributeHeight
+            && constraint.relation == NSLayoutRelationEqual && constraint.secondItem == nil;
+        XCTAssertFalse(fixedHeight);
+    }
     [self assertEquationHidden:intro a:2 b:9 make:YES];
     XCTAssertEqualObjects([[intro valueForKey:@"startButton"] titleForState:UIControlStateNormal], @"回到題目");
 }

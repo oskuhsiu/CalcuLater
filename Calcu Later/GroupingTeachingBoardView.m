@@ -1,7 +1,8 @@
 #import "GroupingTeachingBoardView.h"
 #import "GroupingTeachingAction.h"
 #import "ChildUIKit.h"
-#import <QuartzCore/QuartzCore.h>
+#import "TeachingMotion.h"
+#import "TeachingBoardDrawing.h"
 #import <math.h>
 
 static const NSTimeInterval GBTMotionDuration = 1.0;
@@ -14,62 +15,69 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     GBTDisplayPhaseMoving
 };
 
-@interface GBTCounterView : UIView
-@property (nonatomic, strong) UIColor *counterColor;
-@end
-@implementation GBTCounterView
-- (void)setCounterColor:(UIColor *)counterColor { if ([_counterColor isEqual:counterColor]) return; _counterColor = counterColor; [self setNeedsDisplay]; }
+@implementation GroupingCounterView {
+    BOOL _focused;
+}
+
+- (instancetype)initWithSize:(CGFloat)size focused:(BOOL)focused {
+    self = [super initWithFrame:CGRectMake(0, 0, size, size)];
+    if (self) {
+        _focused = focused;
+        self.backgroundColor = UIColor.clearColor;
+        self.isAccessibilityElement = NO;
+    }
+    return self;
+}
+
+- (void)setColor:(UIColor *)color {
+    if ([_color isEqual:color]) return;
+    _color = color;
+    [self setNeedsDisplay];
+}
+
 - (void)drawRect:(CGRect)rect {
-    CGRect circle = CGRectInset(self.bounds, 1, 1);
-    UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:circle];
-    [self.counterColor setFill];
-    [ChildUI.brownText setStroke];
-    path.lineWidth = 1.4;
+    UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 1, 1)];
+    [self.color setFill];
+    [(_focused ? [ChildUI.brownText colorWithAlphaComponent:0.65] : ChildUI.brownText) setStroke];
+    path.lineWidth = _focused ? 1.2 : 1.4;
     [path fill];
     [path stroke];
 }
+
 @end
 
-@interface GBTLayout : NSObject
-@property (nonatomic) CGFloat width;
-@property (nonatomic) CGFloat height;
-@property (nonatomic) CGRect legendFrame;
-@property (nonatomic) CGRect stateFrame;
-@property (nonatomic) CGRect actionFrame;
-@property (nonatomic) CGRect sourceFrame;
-@property (nonatomic) CGFloat sourceTitleHeight;
-@property (nonatomic) CGFloat sourceCounterY;
-@property (nonatomic) CGFloat sourceUnitSize;
-@property (nonatomic) NSInteger sourceColumns;
-@property (nonatomic) CGRect emptyFrame;
-@property (nonatomic, copy) NSArray<NSValue *> *groupFrames;
-@property (nonatomic) CGFloat groupTitleHeight;
-@property (nonatomic) CGFloat groupCounterY;
-@property (nonatomic) CGFloat groupUnitSize;
-@property (nonatomic) CGFloat groupCountY;
-@property (nonatomic) CGFloat groupCountHeight;
-@property (nonatomic) CGRect answerFrame;
-@property (nonatomic) CGRect remainderFrame;
-@end
-@implementation GBTLayout @end
+typedef struct {
+    CGFloat width, height;
+    CGRect legendFrame, stateFrame, actionFrame, sourceFrame, emptyFrame, firstGroupFrame, answerFrame, remainderFrame;
+    CGFloat sourceTitleHeight, sourceCounterY, sourceUnitSize, groupTitleHeight, groupCounterY, groupUnitSize, groupCountY, groupCountHeight;
+    NSInteger sourceColumns, groupColumns;
+} GBTLayout;
+
+void GroupingAppendCounts(NSMutableArray<NSString *> *spoken, NSArray<NSNumber *> *counts, GroupingStoryContext *context) {
+    for (NSInteger index = 0; index < (NSInteger)counts.count; index++) {
+        [spoken addObject:[NSString stringWithFormat:@"第 %ld %@有 %@ %@", (long)index + 1, context.groupName, counts[index], context.itemUnit]];
+    }
+}
+NSString *GroupingPoolDescription(GroupingStoryContext *context, NSInteger count) {
+    NSString *action = context.meaning == GroupingStoryMeaningShareEqually ? @"待分" : @"待分組";
+    return [NSString stringWithFormat:@"%@的%@：%ld %@", action, context.itemName, (long)count, context.itemUnit];
+}
 
 @interface GBTTransfer : NSObject
-@property (nonatomic, strong) GBTCounterView *counter;
+@property (nonatomic, strong) GroupingCounterView *counter;
 @property (nonatomic, weak) UIView *destinationView;
 @property (nonatomic) CGRect destinationFrame;
 @property (nonatomic) CGPoint start;
 @property (nonatomic) CGPoint end;
-@property (nonatomic) CGFloat sourceUnitSize;
 @property (nonatomic, strong) UIColor *settledColor;
 @end
 @implementation GBTTransfer @end
 
-@interface GBTWeakDisplayLinkTarget : NSObject
-@property (nonatomic, weak) id target;
-- (void)tick:(CADisplayLink *)link;
-@end
+@implementation GroupingCardView @end
 
-@interface GroupingTeachingBoardView ()
+@interface GroupingTeachingBoardView () {
+    GBTLayout _measuredLayout, _renderedLayout;
+}
 @property (nonatomic, strong, readwrite, nullable) GroupingTeachingSequence *sequence;
 @property (nonatomic, assign, readwrite) NSInteger currentStepIndex;
 @property (nonatomic, strong, readwrite, nullable) GroupingTeachingStep *currentStep;
@@ -77,16 +85,9 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 @property (nonatomic, strong) UILabel *stateLabel;
 @property (nonatomic, strong) UILabel *actionLabel;
 @property (nonatomic, strong) GroupingTeachingAction *selectedAction;
-@property (nonatomic, strong) UIView *sourceView;
-@property (nonatomic, strong) UILabel *sourceLabel;
-@property (nonatomic, strong) UILabel *sourceEmptyLabel;
-@property (nonatomic, strong) NSMutableArray<GBTCounterView *> *poolCounters;
-@property (nonatomic, strong) NSMutableArray<UIView *> *groupViews;
-@property (nonatomic, strong) NSMutableArray<UILabel *> *groupTitleLabels;
-@property (nonatomic, strong) NSMutableArray<UILabel *> *groupCountLabels;
-@property (nonatomic, strong) NSMutableArray<NSArray<GBTCounterView *> *> *groupCounters;
+@property (nonatomic, strong) GroupingCardView *sourceView;
+@property (nonatomic, strong) NSMutableArray<GroupingCardView *> *groupViews;
 @property (nonatomic, strong) NSMutableArray<GBTTransfer *> *transfers;
-@property (nonatomic, strong) GBTLayout *renderedLayout;
 @property (nonatomic) CGSize renderedSize;
 @property (nonatomic) BOOL needsSnapshotLayout;
 @property (nonatomic) GBTDisplayPhase displayPhase;
@@ -95,33 +96,13 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 - (void)animationTick:(CADisplayLink *)link;
 @end
 
-@implementation GBTWeakDisplayLinkTarget
-- (void)tick:(CADisplayLink *)link {
-    GroupingTeachingBoardView *board = self.target;
-    if (board) [board animationTick:link];
-    else [link invalidate];
-}
-@end
-
 @implementation GroupingTeachingBoardView
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (self) [self commonInit];
-    return self;
-}
-- (instancetype)initWithCoder:(NSCoder *)coder {
-    self = [super initWithCoder:coder];
-    if (self) [self commonInit];
-    return self;
-}
-- (void)commonInit {
+    if (!self) return nil;
     _currentStepIndex = NSNotFound;
-    _poolCounters = [NSMutableArray array];
     _groupViews = [NSMutableArray array];
-    _groupTitleLabels = [NSMutableArray array];
-    _groupCountLabels = [NSMutableArray array];
-    _groupCounters = [NSMutableArray array];
     _transfers = [NSMutableArray array];
     self.backgroundColor = ChildUI.creamBackground;
     self.layer.cornerRadius = 22;
@@ -130,11 +111,8 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     self.accessibilityLabel = @"一步一步看分組";
     self.accessibilityLanguage = @"zh-TW";
     self.accessibilityTraits = UIAccessibilityTraitStaticText;
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:self selector:@selector(stopForNotification:) name:UIApplicationWillResignActiveNotification object:nil];
-    [center addObserver:self selector:@selector(stopForNotification:) name:UIApplicationDidEnterBackgroundNotification object:nil];
-    [center addObserver:self selector:@selector(stopForNotification:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
-    [center addObserver:self selector:@selector(contentSizeChanged:) name:UIContentSizeCategoryDidChangeNotification object:nil];
+    TeachingObservePlayback(self, @selector(stopForNotification:), @selector(stopForNotification:), @selector(contentSizeChanged:), YES);
+    return self;
 }
 - (void)dealloc {
     [_animationDisplayLink invalidate];
@@ -143,46 +121,44 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 
 #pragma mark - Selected snapshot only
 
-- (BOOL)countsAreBounded:(NSArray<NSNumber *> *)counts {
-    if (counts.count > 9) return NO;
-    for (NSNumber *count in counts) if (![count isKindOfClass:NSNumber.class] || count.integerValue < 0 || count.integerValue > 10) return NO;
-    return YES;
-}
 - (BOOL)configureWithSequence:(GroupingTeachingSequence *)sequence stepIndex:(NSInteger)stepIndex animated:(BOOL)animated {
-    [self cancelAnimations];
-    self.selectedAction = nil;
-    GroupingTeachingStep *step = sequence.isSupported && stepIndex >= 0 && stepIndex < (NSInteger)sequence.steps.count
-        ? sequence.steps[stepIndex] : nil;
-    if (!step || !sequence.context || ![self countsAreBounded:step.groupCountsBefore] || ![self countsAreBounded:step.groupCountsAfter]
-        || (step.poolCountBefore && (step.poolCountBefore.integerValue < 0 || step.poolCountBefore.integerValue > 90))
-        || (step.poolCountAfter && (step.poolCountAfter.integerValue < 0 || step.poolCountAfter.integerValue > 90))) {
-        self.sequence = nil;
-        self.currentStep = nil;
-        self.currentStepIndex = NSNotFound;
-        [self clearSnapshot];
-        self.isAccessibilityElement = NO;
-        self.accessibilityValue = nil;
-        [self invalidateIntrinsicContentSize];
-        return NO;
-    }
-    self.sequence = sequence;
-    self.currentStep = step;
-    self.currentStepIndex = stepIndex;
-    self.displayPhase = GBTDisplayPhaseSettled;
-    self.isAccessibilityElement = YES;
-    self.needsSnapshotLayout = YES;
-    [self invalidateIntrinsicContentSize];
-    [self setNeedsLayout];
-    [self layoutIfNeeded];
-    [self updateStateLabels];
-    if (animated && [self canAnimate]) [self animateCurrentAction];
-    return YES;
+    return [self configureWithSequence:sequence stepIndex:stepIndex action:nil animated:animated];
 }
 - (BOOL)configureWithAction:(GroupingTeachingAction *)action {
-    if (![self configureWithSequence:action.sequence stepIndex:action.stepIndex animated:NO]) return NO;
-    self.selectedAction = action; self.currentStep = action.snapshot;
-    self.needsSnapshotLayout = YES;
-    [self invalidateIntrinsicContentSize]; [self setNeedsLayout]; [self layoutIfNeeded]; [self updateStateLabels];
+    return [self configureWithSequence:action.sequence stepIndex:action.stepIndex action:action animated:NO];
+}
+- (BOOL)configureWithSequence:(GroupingTeachingSequence *)sequence stepIndex:(NSInteger)stepIndex
+                        action:(GroupingTeachingAction *)action animated:(BOOL)animated {
+    [self cancelAnimations];
+    BOOL sameSnapshot = self.currentStep && self.sequence == sequence && self.currentStepIndex == stepIndex && self.selectedAction == action;
+    if (!sameSnapshot) {
+        _measuredLayout = (GBTLayout){0};
+        self.selectedAction = nil;
+        GroupingTeachingStep *step = sequence.isSupported && stepIndex >= 0 && stepIndex < (NSInteger)sequence.steps.count
+            ? (action ? action.snapshot : sequence.steps[stepIndex]) : nil;
+        if (!step) {
+            self.sequence = nil;
+            self.currentStep = nil;
+            self.currentStepIndex = NSNotFound;
+            [self clearSnapshot];
+            self.isAccessibilityElement = NO;
+            self.accessibilityValue = nil;
+            [self invalidateIntrinsicContentSize];
+            return NO;
+        }
+        self.sequence = sequence;
+        self.selectedAction = action;
+        self.currentStep = step;
+        self.currentStepIndex = stepIndex;
+        self.displayPhase = GBTDisplayPhaseSettled;
+        self.isAccessibilityElement = YES;
+        self.needsSnapshotLayout = YES;
+        [self invalidateIntrinsicContentSize];
+        [self setNeedsLayout];
+    }
+    [self layoutIfNeeded];
+    if (!sameSnapshot) [self updateStateLabels];
+    if (animated && [self canAnimate]) [self animateCurrentAction];
     return YES;
 }
 - (BOOL)showStepAtIndex:(NSInteger)stepIndex animated:(BOOL)animated {
@@ -194,28 +170,14 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     self.stateLabel = nil;
     self.actionLabel = nil;
     self.sourceView = nil;
-    self.sourceLabel = nil;
-    self.sourceEmptyLabel = nil;
-    self.renderedLayout = nil;
-    [self.poolCounters removeAllObjects];
+    _renderedLayout = (GBTLayout){0};
     [self.groupViews removeAllObjects];
-    [self.groupTitleLabels removeAllObjects];
-    [self.groupCountLabels removeAllObjects];
-    [self.groupCounters removeAllObjects];
 }
 - (BOOL)isBuild { return self.sequence.context.meaning == GroupingStoryMeaningBuildEqualGroups; }
 - (BOOL)isShare { return self.sequence.context.meaning == GroupingStoryMeaningShareEqually; }
 - (BOOL)isTransform {
     GroupingTeachingStepKind kind = self.currentStep.kind;
     return self.currentStep && (kind == GroupingTeachingStepKindBuildGroup || kind == GroupingTeachingStepKindShareRound || kind == GroupingTeachingStepKindPackGroup);
-}
-- (NSInteger)movedCounterCount {
-    NSInteger count = 0;
-    for (NSInteger i = 0; i < (NSInteger)self.currentStep.groupCountsAfter.count; i++) {
-        NSInteger before = i < (NSInteger)self.currentStep.groupCountsBefore.count ? self.currentStep.groupCountsBefore[i].integerValue : 0;
-        count += MAX(0, self.currentStep.groupCountsAfter[i].integerValue - before);
-    }
-    return count;
 }
 - (NSString *)legendText {
     GroupingStoryContext *context = self.sequence.context;
@@ -237,18 +199,17 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 - (NSString *)actionTextForPhase:(GBTDisplayPhase)phase {
     if (!self.isTransform) return @"可以停下來數一數，再看下一步。";
     if (phase == GBTDisplayPhaseBefore) return [@"準備：" stringByAppendingString:self.currentStep.actionTitle];
-    if (phase == GBTDisplayPhaseMoving) return [NSString stringWithFormat:@"正在：%@\n移動中：%ld %@", self.currentStep.actionTitle, (long)self.movedCounterCount, self.sequence.context.itemUnit];
+    if (phase == GBTDisplayPhaseMoving) return [NSString stringWithFormat:@"正在：%@\n移動中：%ld %@", self.currentStep.actionTitle, (long)self.currentStep.transferCount, self.sequence.context.itemUnit];
     return [@"已完成：" stringByAppendingString:self.currentStep.actionTitle];
 }
 - (NSString *)sourceTextForPhase:(GBTDisplayPhase)phase {
     if (self.isBuild) {
         if (self.currentStep.kind != GroupingTeachingStepKindBuildGroup) return @"準備區：每次建立一組";
         if (phase == GBTDisplayPhaseSettled) return @"這一組已放好了";
-        return [NSString stringWithFormat:@"這次的一組：%ld %@", (long)self.movedCounterCount, self.sequence.context.itemUnit];
+        return [NSString stringWithFormat:@"這次的一組：%ld %@", (long)self.currentStep.transferCount, self.sequence.context.itemUnit];
     }
     NSNumber *count = phase == GBTDisplayPhaseBefore ? self.currentStep.poolCountBefore : self.currentStep.poolCountAfter;
-    return [NSString stringWithFormat:@"%@的%@：%ld %@", self.isShare ? @"待分" : @"待分組", self.sequence.context.itemName,
-        (long)count.integerValue, self.sequence.context.itemUnit];
+    return GroupingPoolDescription(self.sequence.context, count.integerValue);
 }
 - (NSString *)groupTitleAtIndex:(NSInteger)index phase:(GBTDisplayPhase)phase {
     BOOL preparing = phase != GBTDisplayPhaseSettled && index >= (NSInteger)self.currentStep.groupCountsBefore.count;
@@ -267,37 +228,21 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 
 #pragma mark - Readable width-bounded layout
 
-- (UIFont *)font:(CGFloat)size maximum:(CGFloat)maximum weight:(UIFontWeight)weight {
-    UIFont *base = [ChildUI roundedFontOfSize:size weight:weight];
-    return [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledFontForFont:base maximumPointSize:maximum compatibleWithTraitCollection:self.traitCollection];
-}
-- (CGFloat)heightForText:(NSString *)text font:(UIFont *)font width:(CGFloat)width {
-    if (!text.length) return 0;
-    CGRect rect = [text boundingRectWithSize:CGSizeMake(MAX(1, width), CGFLOAT_MAX)
-        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-        attributes:@{NSFontAttributeName:font} context:nil];
-    return ceil(MAX(font.lineHeight, rect.size.height)) + 2;
-}
-- (CGFloat)maximumHeightForTexts:(NSArray<NSString *> *)texts font:(UIFont *)font width:(CGFloat)width {
-    CGFloat height = 0;
-    for (NSString *text in texts) height = MAX(height, [self heightForText:text font:font width:width]);
-    return height;
-}
 - (CGFloat)unitSizeForWidth:(CGFloat)width columns:(NSInteger)columns {
     return MAX(2, MIN(20, (width - 4 * (columns - 1) - (columns == 10 ? 8 : 0)) / columns));
 }
-- (CGFloat)counterHeightForCount:(NSInteger)count columns:(NSInteger)columns unitSize:(CGFloat)unitSize {
+CGFloat GroupingCounterHeight(NSInteger count, NSInteger columns, CGFloat unitSize) {
     NSInteger rows = (count + columns - 1) / columns;
     return rows ? rows * (unitSize + 6) - 6 : 0;
 }
-- (GBTLayout *)layoutForWidth:(CGFloat)width {
-    GBTLayout *layout = [[GBTLayout alloc] init];
-    layout.width = MAX(1, width);
-    if (!self.currentStep) { layout.height = 0; layout.groupFrames = @[]; return layout; }
+- (GBTLayout)layoutForWidth:(CGFloat)width {
+    if (_measuredLayout.width == width) return _measuredLayout;
+    GBTLayout layout = {.width = MAX(1, width)};
+    if (!self.currentStep) return layout;
     CGFloat innerWidth = MAX(1, width - 2 * GBTInset), y = GBTInset;
-    UIFont *body = [self font:18 maximum:28 weight:UIFontWeightMedium];
-    UIFont *caption = [self font:18 maximum:28 weight:UIFontWeightSemibold];
-    UIFont *countFont = [self font:22 maximum:32 weight:UIFontWeightBold];
+    UIFont *body = TeachingBoardFont(self, UIFontTextStyleBody, 18, UIFontWeightMedium, 28);
+    UIFont *caption = TeachingBoardFont(self, UIFontTextStyleBody, 18, UIFontWeightSemibold, 28);
+    UIFont *countFont = TeachingBoardFont(self, UIFontTextStyleBody, 22, UIFontWeightBold, 32);
     GroupingStoryContext *context = self.sequence.context;
     NSString *boundedState = self.isBuild
         ? [NSString stringWithFormat:@"已建立 9 %@\n還有 9 %@尚未建立", context.groupName, context.groupName]
@@ -311,11 +256,11 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
         boundedAction = [NSString stringWithFormat:@"第 9 %@再拿 1 %@", context.groupName, context.itemUnit];
     }
     NSString *boundedMovingText = [NSString stringWithFormat:@"正在：%@\n移動中：10 %@", boundedAction, context.itemUnit];
-    CGFloat h = [self heightForText:self.legendText font:body width:innerWidth];
+    CGFloat h = TeachingBoardTextHeight(self.legendText, body, innerWidth, YES);
     layout.legendFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + 8;
-    h = [self maximumHeightForTexts:@[boundedState, [self stateTextForPhase:GBTDisplayPhaseBefore], [self stateTextForPhase:GBTDisplayPhaseSettled]] font:caption width:innerWidth];
+    h = TeachingBoardMaximumTextHeight(@[boundedState, [self stateTextForPhase:GBTDisplayPhaseBefore], [self stateTextForPhase:GBTDisplayPhaseSettled]], caption, innerWidth, YES);
     layout.stateFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + 8;
-    h = [self maximumHeightForTexts:@[boundedMovingText, [@"已完成：" stringByAppendingString:boundedAction], @"可以停下來數一數，再看下一步。", [self actionTextForPhase:GBTDisplayPhaseBefore], [self actionTextForPhase:GBTDisplayPhaseMoving], [self actionTextForPhase:GBTDisplayPhaseSettled]] font:body width:innerWidth];
+    h = TeachingBoardMaximumTextHeight(@[boundedMovingText, [@"已完成：" stringByAppendingString:boundedAction], @"可以停下來數一數，再看下一步。", [self actionTextForPhase:GBTDisplayPhaseBefore], [self actionTextForPhase:GBTDisplayPhaseMoving], [self actionTextForPhase:GBTDisplayPhaseSettled]], body, innerWidth, YES);
     layout.actionFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + GBTGap;
 
     BOOL sourceVisible = self.currentStep.poolCountAfter != nil || self.isBuild;
@@ -326,22 +271,18 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
         NSMutableArray<NSString *> *sourceTitles = [NSMutableArray arrayWithObjects:boundedSource,
             [self sourceTextForPhase:GBTDisplayPhaseBefore], [self sourceTextForPhase:GBTDisplayPhaseSettled], nil];
         if (self.isBuild) [sourceTitles addObject:@"準備區：每次建立一組"];
-        layout.sourceTitleHeight = [self maximumHeightForTexts:sourceTitles font:caption width:sourceInner];
+        layout.sourceTitleHeight = TeachingBoardMaximumTextHeight(sourceTitles, caption, sourceInner, YES);
         layout.sourceColumns = self.isBuild ? 5 : (sourceInner >= 204 ? 10 : 5);
         layout.sourceUnitSize = [self unitSizeForWidth:sourceInner columns:layout.sourceColumns];
-        // Reserve the same tray geometry as objects leave it. This is the known
-        // conserved total of THIS snapshot, not an answer or future pool state.
-        NSInteger maxCount = self.isBuild ? 10 : self.currentStep.poolCountAfter.integerValue;
-        if (!self.isBuild) for (NSNumber *count in self.currentStep.groupCountsAfter) maxCount += count.integerValue;
+        NSInteger maxCount = self.isBuild ? 10 : self.sequence.problem.number1;
         layout.sourceCounterY = GBTInset + layout.sourceTitleHeight + 10;
-        CGFloat counterHeight = [self counterHeightForCount:maxCount columns:layout.sourceColumns unitSize:layout.sourceUnitSize];
-        CGFloat emptyHeight = [self heightForText:self.isBuild ? @"準備區現在是空的。" : @"沒有待分的物件" font:body width:sourceInner];
+        CGFloat counterHeight = GroupingCounterHeight(maxCount, layout.sourceColumns, layout.sourceUnitSize);
+        CGFloat emptyHeight = TeachingBoardTextHeight(self.isBuild ? @"準備區現在是空的。" : @"沒有待分的物件", body, sourceInner, YES);
         CGFloat sourceHeight = layout.sourceCounterY + MAX(counterHeight, emptyHeight) + GBTInset;
         layout.sourceFrame = CGRectMake(GBTInset, y, innerWidth, sourceHeight); y += sourceHeight + GBTGap;
     }
 
     NSInteger groupCount = self.currentStep.groupCountsAfter.count;
-    NSMutableArray<NSValue *> *frames = [NSMutableArray arrayWithCapacity:groupCount];
     if (groupCount > 0) {
         NSInteger columns = innerWidth >= 570 ? 3 : (innerWidth >= 232 && !(caption.pointSize > 24 && innerWidth < 420) ? 2 : 1);
         CGFloat cardWidth = (innerWidth - GBTGap * (columns - 1)) / columns;
@@ -349,41 +290,39 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
         // A newly prepared group must not resize or move earlier groups. Fixed
         // width-based slots reserve no empty cards, only stable positions.
         NSString *longestTitle = [NSString stringWithFormat:@"準備第 9 %@", self.sequence.context.groupName];
-        layout.groupTitleHeight = [self heightForText:longestTitle font:caption width:cardInner];
+        layout.groupTitleHeight = TeachingBoardTextHeight(longestTitle, caption, cardInner, YES);
         for (NSInteger i = 0; i < groupCount; i++) {
-            // A C macro does not treat Objective-C brackets as parentheses.
-            // Keep the two-title literal outside MAX so its comma is not an argument.
-            NSArray<NSString *> *titles = @[[self groupTitleAtIndex:i phase:GBTDisplayPhaseBefore],
-                                            [self groupTitleAtIndex:i phase:GBTDisplayPhaseSettled]];
-            CGFloat titleHeight = [self maximumHeightForTexts:titles font:caption width:cardInner];
-            layout.groupTitleHeight = MAX(layout.groupTitleHeight, titleHeight);
+            NSString *settled = [self groupTitleAtIndex:i phase:GBTDisplayPhaseSettled];
+            layout.groupTitleHeight = MAX(layout.groupTitleHeight, TeachingBoardTextHeight(settled, caption, cardInner, YES));
+            if (i >= (NSInteger)self.currentStep.groupCountsBefore.count) {
+                NSString *preparing = [self groupTitleAtIndex:i phase:GBTDisplayPhaseBefore];
+                layout.groupTitleHeight = MAX(layout.groupTitleHeight, TeachingBoardTextHeight(preparing, caption, cardInner, YES));
+            }
         }
         layout.groupUnitSize = [self unitSizeForWidth:cardInner columns:5];
         layout.groupCounterY = GBTInset + layout.groupTitleHeight + 10;
-        layout.groupCountY = layout.groupCounterY + [self counterHeightForCount:10 columns:5 unitSize:layout.groupUnitSize] + 10;
+        layout.groupCountY = layout.groupCounterY + GroupingCounterHeight(10, 5, layout.groupUnitSize) + 10;
         NSString *maximumCount = [NSString stringWithFormat:@"10 %@", self.sequence.context.itemUnit];
-        layout.groupCountHeight = [self heightForText:maximumCount font:countFont width:cardInner];
+        layout.groupCountHeight = TeachingBoardTextHeight(maximumCount, countFont, cardInner, YES);
         CGFloat cardHeight = layout.groupCountY + layout.groupCountHeight + GBTInset;
-        for (NSInteger i = 0; i < groupCount; i++) {
-            CGRect frame = CGRectMake(GBTInset + (i % columns) * (cardWidth + GBTGap), y + (i / columns) * (cardHeight + GBTGap), cardWidth, cardHeight);
-            [frames addObject:[NSValue valueWithCGRect:frame]];
-        }
+        layout.firstGroupFrame = CGRectMake(GBTInset, y, cardWidth, cardHeight);
+        layout.groupColumns = columns;
         NSInteger rows = (groupCount + columns - 1) / columns;
         y += rows * (cardHeight + GBTGap);
     } else {
         NSString *empty = self.isBuild ? @"還沒有建立任何一組。" : @"還沒有分出完整的一組。";
-        h = [self heightForText:empty font:body width:innerWidth];
+        h = TeachingBoardTextHeight(empty, body, innerWidth, YES);
         layout.emptyFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + GBTGap;
     }
-    layout.groupFrames = frames;
-    UIFont *answerFont = [self font:21 maximum:32 weight:UIFontWeightBold];
-    h = [self heightForText:self.answerText font:answerFont width:innerWidth];
+    UIFont *answerFont = TeachingBoardFont(self, UIFontTextStyleBody, 21, UIFontWeightBold, 32);
+    h = TeachingBoardTextHeight(self.answerText, answerFont, innerWidth, YES);
     layout.answerFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + GBTInset;
     if (self.remainderText.length) {
-        h = [self heightForText:self.remainderText font:body width:innerWidth];
+        h = TeachingBoardTextHeight(self.remainderText, body, innerWidth, YES);
         layout.remainderFrame = CGRectMake(GBTInset, y, innerWidth, h); y += h + GBTInset;
     }
     layout.height = ceil(y);
+    _measuredLayout = layout;
     return layout;
 }
 - (CGSize)sizeThatFits:(CGSize)size {
@@ -393,95 +332,88 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 - (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, [self sizeThatFits:self.bounds.size].height); }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    BOOL resized = !CGSizeEqualToSize(self.bounds.size, self.renderedSize);
+    CGSize size = self.bounds.size;
+    BOOL resized = !CGSizeEqualToSize(size, self.renderedSize);
     if (!self.currentStep || CGRectGetWidth(self.bounds) <= 0 || (!resized && !self.needsSnapshotLayout)) return;
     [self cancelAnimations];
-    self.renderedSize = self.bounds.size;
+    BOOL redraw = self.needsSnapshotLayout || size.width != self.renderedSize.width;
+    self.renderedSize = size;
     self.needsSnapshotLayout = NO;
-    [self renderSnapshot];
+    if (redraw) [self renderSnapshot];
 }
-- (UILabel *)label:(NSString *)text font:(UIFont *)font frame:(CGRect)frame identifier:(NSString *)identifier inView:(UIView *)parent {
-    UILabel *label = [[UILabel alloc] initWithFrame:frame];
-    label.numberOfLines = 0;
-    label.lineBreakMode = NSLineBreakByWordWrapping;
-    label.font = font;
-    label.textColor = ChildUI.brownText;
-    label.text = text;
-    label.isAccessibilityElement = NO;
-    label.accessibilityIdentifier = identifier;
-    [parent addSubview:label];
-    return label;
-}
-- (UIView *)cardWithFrame:(CGRect)frame color:(UIColor *)color {
-    UIView *card = [[UIView alloc] initWithFrame:frame];
+GroupingCardView *GroupingCard(UIView *parent, CGRect frame, NSString *identifier, UIColor *color) {
+    GroupingCardView *card = [[GroupingCardView alloc] initWithFrame:frame];
     card.backgroundColor = [color colorWithAlphaComponent:0.25];
     card.layer.borderColor = [ChildUI.brownText colorWithAlphaComponent:0.5].CGColor;
     card.layer.borderWidth = 1.3;
     card.layer.cornerRadius = 16;
-    [self.contentView addSubview:card];
+    card.isAccessibilityElement = NO;
+    card.accessibilityIdentifier = identifier;
+    [parent addSubview:card];
     return card;
 }
-- (CGPoint)counterCenter:(NSInteger)index inWidth:(CGFloat)width y:(CGFloat)y unitSize:(CGFloat)unitSize columns:(NSInteger)columns {
-    CGFloat fullWidth = columns * unitSize + (columns - 1) * 4 + (columns == 10 ? 8 : 0);
+CGPoint GroupingCounterCenter(NSInteger index, CGRect tray, CGFloat y, CGFloat unit, NSInteger columns, BOOL split) {
+    CGFloat width = columns * unit + (columns - 1) * 4 + (split ? 8 : 0);
     NSInteger column = index % columns;
-    return CGPointMake((width - fullWidth) / 2 + unitSize / 2 + column * (unitSize + 4) + (columns == 10 && column >= 5 ? 8 : 0),
-        y + unitSize / 2 + (index / columns) * (unitSize + 6));
+    return CGPointMake(CGRectGetMinX(tray) + (CGRectGetWidth(tray) - width) / 2 + unit / 2 + column * (unit + 4)
+        + (split && column >= 5 ? 8 : 0), CGRectGetMinY(tray) + y + unit / 2 + (index / columns) * (unit + 6));
 }
-- (GBTCounterView *)counterAtIndex:(NSInteger)index width:(CGFloat)width y:(CGFloat)y unitSize:(CGFloat)unitSize columns:(NSInteger)columns color:(UIColor *)color inView:(UIView *)parent {
-    GBTCounterView *counter = [[GBTCounterView alloc] initWithFrame:CGRectMake(0, 0, unitSize, unitSize)];
-    counter.backgroundColor = UIColor.clearColor;
-    counter.counterColor = color;
-    counter.center = [self counterCenter:index inWidth:width y:y unitSize:unitSize columns:columns];
-    counter.isAccessibilityElement = NO;
-    [parent addSubview:counter];
-    return counter;
+- (void)renderCardForGroup:(NSInteger)group layout:(GBTLayout)layout titleFont:(UIFont *)titleFont detailFont:(UIFont *)detailFont {
+    BOOL source = group == NSNotFound;
+    CGRect first = layout.firstGroupFrame;
+    CGRect frame = source ? layout.sourceFrame : CGRectOffset(first, (group % layout.groupColumns) * (first.size.width + GBTGap),
+        (group / layout.groupColumns) * (first.size.height + GBTGap));
+    UIColor *color = source ? ChildUI.skyBlue : [ChildUI candyColorAtIndex:group];
+    NSString *identifier = source ? (self.isBuild ? @"groupingStagingArea" : @"groupingPool") : [NSString stringWithFormat:@"groupingGroup%ld", (long)group];
+    GroupingCardView *card = GroupingCard(self.contentView, frame, identifier, color);
+    if (source) self.sourceView = card;
+    else [self.groupViews addObject:card];
+    CGFloat inside = CGRectGetWidth(card.bounds) - 2 * GBTInset;
+    NSString *titleID = source ? @"groupingPoolCount" : [NSString stringWithFormat:@"groupingGroupTitle%ld", (long)group];
+    card.titleLabel = TeachingBoardLabel(card, CGRectMake(GBTInset, GBTInset, inside, source ? layout.sourceTitleHeight : layout.groupTitleHeight),
+        titleID, titleFont, @"", TeachingBoardLabelWrapping);
+    CGFloat y = source ? layout.sourceCounterY : layout.groupCounterY;
+    CGFloat unit = source ? layout.sourceUnitSize : layout.groupUnitSize;
+    NSInteger columns = source ? layout.sourceColumns : 5;
+    NSInteger count = source ? self.currentStep.poolCountAfter.integerValue : self.currentStep.groupCountsAfter[group].integerValue;
+    NSMutableArray<GroupingCounterView *> *counters = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger index = 0; index < count; index++) {
+        GroupingCounterView *counter = [[GroupingCounterView alloc] initWithSize:unit focused:NO];
+        counter.color = color;
+        counter.center = GroupingCounterCenter(index, card.bounds, y, unit, columns, columns == 10);
+        [card addSubview:counter];
+        [counters addObject:counter];
+    }
+    card.counters = counters;
+    CGFloat detailY = source ? y : layout.groupCountY;
+    CGFloat detailHeight = source ? CGRectGetHeight(card.bounds) - y - GBTInset : layout.groupCountHeight;
+    NSString *detailID = source ? @"groupingEmptyPool" : [NSString stringWithFormat:@"groupingGroupCount%ld", (long)group];
+    NSString *detail = source ? (self.isBuild ? @"準備區現在是空的。" : @"沒有待分的物件") : @"";
+    card.detailLabel = TeachingBoardLabel(card, CGRectMake(GBTInset, detailY, inside, detailHeight), detailID, detailFont, detail, TeachingBoardLabelWrapping);
 }
+- (NSArray<GroupingCounterView *> *)poolCounters { return self.sourceView.counters ?: @[]; }
+- (NSArray<NSArray<GroupingCounterView *> *> *)groupCounters { return [self.groupViews valueForKey:@"counters"]; }
+
 - (void)renderSnapshot {
     [self clearSnapshot];
-    GBTLayout *layout = [self layoutForWidth:CGRectGetWidth(self.bounds)];
-    self.renderedLayout = layout;
+    GBTLayout layout = [self layoutForWidth:CGRectGetWidth(self.bounds)];
+    _renderedLayout = layout;
     self.contentView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, layout.width, layout.height)];
     self.contentView.accessibilityElementsHidden = YES;
     [self addSubview:self.contentView];
-    UIFont *body = [self font:18 maximum:28 weight:UIFontWeightMedium];
-    UIFont *caption = [self font:18 maximum:28 weight:UIFontWeightSemibold];
-    UIFont *countFont = [self font:22 maximum:32 weight:UIFontWeightBold];
-    [self label:self.legendText font:body frame:layout.legendFrame identifier:@"groupingLegend" inView:self.contentView];
-    self.stateLabel = [self label:@"" font:caption frame:layout.stateFrame identifier:@"groupingState" inView:self.contentView];
-    self.actionLabel = [self label:@"" font:body frame:layout.actionFrame identifier:@"groupingAction" inView:self.contentView];
-    if (!CGRectIsEmpty(layout.sourceFrame)) {
-        self.sourceView = [self cardWithFrame:layout.sourceFrame color:ChildUI.skyBlue];
-        self.sourceView.accessibilityIdentifier = self.isBuild ? @"groupingStagingArea" : @"groupingPool";
-        CGFloat width = CGRectGetWidth(self.sourceView.bounds);
-        self.sourceLabel = [self label:@"" font:caption frame:CGRectMake(GBTInset, GBTInset, width - 2 * GBTInset, layout.sourceTitleHeight)
-            identifier:@"groupingPoolCount" inView:self.sourceView];
-        if (!self.isBuild) {
-            for (NSInteger i = 0; i < self.currentStep.poolCountAfter.integerValue; i++) {
-                [self.poolCounters addObject:[self counterAtIndex:i width:width y:layout.sourceCounterY unitSize:layout.sourceUnitSize columns:layout.sourceColumns color:ChildUI.skyBlue inView:self.sourceView]];
-            }
-        }
-        self.sourceEmptyLabel = [self label:self.isBuild ? @"準備區現在是空的。" : @"沒有待分的物件" font:body
-            frame:CGRectMake(GBTInset, layout.sourceCounterY, width - 2 * GBTInset, CGRectGetHeight(self.sourceView.bounds) - layout.sourceCounterY - GBTInset)
-            identifier:@"groupingEmptyPool" inView:self.sourceView];
+    UIFont *body = TeachingBoardFont(self, UIFontTextStyleBody, 18, UIFontWeightMedium, 28);
+    UIFont *caption = TeachingBoardFont(self, UIFontTextStyleBody, 18, UIFontWeightSemibold, 28);
+    UIFont *countFont = TeachingBoardFont(self, UIFontTextStyleBody, 22, UIFontWeightBold, 32);
+    TeachingBoardLabel(self.contentView, layout.legendFrame, @"groupingLegend", body, self.legendText, TeachingBoardLabelWrapping);
+    self.stateLabel = TeachingBoardLabel(self.contentView, layout.stateFrame, @"groupingState", caption, @"", TeachingBoardLabelWrapping);
+    self.actionLabel = TeachingBoardLabel(self.contentView, layout.actionFrame, @"groupingAction", body, @"", TeachingBoardLabelWrapping);
+    if (!CGRectIsEmpty(layout.sourceFrame)) [self renderCardForGroup:NSNotFound layout:layout titleFont:caption detailFont:body];
+    for (NSInteger i = 0; i < (NSInteger)self.currentStep.groupCountsAfter.count; i++) {
+        [self renderCardForGroup:i layout:layout titleFont:caption detailFont:countFont];
     }
-    for (NSInteger i = 0; i < (NSInteger)layout.groupFrames.count; i++) {
-        UIView *card = [self cardWithFrame:layout.groupFrames[i].CGRectValue color:[ChildUI candyColorAtIndex:i]];
-        card.accessibilityIdentifier = [NSString stringWithFormat:@"groupingGroup%ld", (long)i];
-        [self.groupViews addObject:card];
-        CGFloat width = CGRectGetWidth(card.bounds);
-        NSString *titleID = [NSString stringWithFormat:@"groupingGroupTitle%ld", (long)i];
-        [self.groupTitleLabels addObject:[self label:@"" font:caption frame:CGRectMake(GBTInset, GBTInset, width - 2 * GBTInset, layout.groupTitleHeight) identifier:titleID inView:card]];
-        NSMutableArray<GBTCounterView *> *counters = [NSMutableArray array];
-        for (NSInteger j = 0; j < self.currentStep.groupCountsAfter[i].integerValue; j++) {
-            [counters addObject:[self counterAtIndex:j width:width y:layout.groupCounterY unitSize:layout.groupUnitSize columns:5 color:[ChildUI candyColorAtIndex:i] inView:card]];
-        }
-        [self.groupCounters addObject:counters];
-        NSString *countID = [NSString stringWithFormat:@"groupingGroupCount%ld", (long)i];
-        [self.groupCountLabels addObject:[self label:@"" font:countFont frame:CGRectMake(GBTInset, layout.groupCountY, width - 2 * GBTInset, layout.groupCountHeight) identifier:countID inView:card]];
-    }
-    if (!CGRectIsEmpty(layout.emptyFrame)) [self label:self.isBuild ? @"還沒有建立任何一組。" : @"還沒有分出完整的一組。" font:body frame:layout.emptyFrame identifier:@"groupingEmptyGroups" inView:self.contentView];
-    [self label:self.answerText font:[self font:21 maximum:32 weight:UIFontWeightBold] frame:layout.answerFrame identifier:@"groupingAnswer" inView:self.contentView];
-    if (!CGRectIsEmpty(layout.remainderFrame)) [self label:self.remainderText font:body frame:layout.remainderFrame identifier:@"groupingRemainder" inView:self.contentView];
+    if (!CGRectIsEmpty(layout.emptyFrame)) TeachingBoardLabel(self.contentView, layout.emptyFrame, @"groupingEmptyGroups", body, self.isBuild ? @"還沒有建立任何一組。" : @"還沒有分出完整的一組。", TeachingBoardLabelWrapping);
+    TeachingBoardLabel(self.contentView, layout.answerFrame, @"groupingAnswer", TeachingBoardFont(self, UIFontTextStyleBody, 21, UIFontWeightBold, 32), self.answerText, TeachingBoardLabelWrapping);
+    if (!CGRectIsEmpty(layout.remainderFrame)) TeachingBoardLabel(self.contentView, layout.remainderFrame, @"groupingRemainder", body, self.remainderText, TeachingBoardLabelWrapping);
     [self updateStateLabels];
 }
 
@@ -489,88 +421,77 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
 
 - (void)updateStateLabels {
     if (!self.currentStep) return;
-    self.stateLabel.text = [self stateTextForPhase:self.displayPhase];
+    NSString *state = [self stateTextForPhase:self.displayPhase];
+    NSString *source = [self sourceTextForPhase:self.displayPhase];
+    self.stateLabel.text = state;
     self.actionLabel.text = [self actionTextForPhase:self.displayPhase];
-    self.sourceLabel.text = [self sourceTextForPhase:self.displayPhase];
+    self.sourceView.titleLabel.text = source;
     BOOL settled = self.displayPhase == GBTDisplayPhaseSettled;
     NSArray<NSNumber *> *counts = settled ? self.currentStep.groupCountsAfter : self.currentStep.groupCountsBefore;
     for (NSInteger i = 0; i < (NSInteger)self.groupViews.count; i++) {
-        self.groupTitleLabels[i].text = [self groupTitleAtIndex:i phase:self.displayPhase];
+        GroupingCardView *card = self.groupViews[i];
+        card.titleLabel.text = [self groupTitleAtIndex:i phase:self.displayPhase];
         NSInteger count = i < (NSInteger)counts.count ? counts[i].integerValue : 0;
-        self.groupCountLabels[i].text = [NSString stringWithFormat:@"%ld %@", (long)count, self.sequence.context.itemUnit];
-        // A prepared group has an explicit caption and stronger outline, not
-        // faded text that would make the current zero/count harder to read.
-        self.groupViews[i].alpha = 1;
-        self.groupViews[i].layer.borderWidth = !settled && i >= (NSInteger)self.currentStep.groupCountsBefore.count ? 2 : 1.3;
+        card.detailLabel.text = [NSString stringWithFormat:@"%ld %@", (long)count, self.sequence.context.itemUnit];
+        card.layer.borderWidth = !settled && i >= (NSInteger)self.currentStep.groupCountsBefore.count ? 2 : 1.3;
     }
     NSInteger poolCount = self.displayPhase == GBTDisplayPhaseBefore ? self.currentStep.poolCountBefore.integerValue : self.currentStep.poolCountAfter.integerValue;
-    self.sourceEmptyLabel.hidden = self.isBuild ? !settled : (poolCount != 0 || self.displayPhase == GBTDisplayPhaseMoving);
-    NSMutableArray<NSString *> *spoken = [NSMutableArray arrayWithObjects:self.legendText, [self stateTextForPhase:self.displayPhase], nil];
-    for (NSInteger i = 0; i < (NSInteger)counts.count; i++) {
-        [spoken addObject:[NSString stringWithFormat:@"第 %ld %@有 %@ %@", (long)i + 1, self.sequence.context.groupName, counts[i], self.sequence.context.itemUnit]];
-    }
-    if (self.currentStep.poolCountAfter || (self.isBuild && self.isTransform && self.displayPhase == GBTDisplayPhaseBefore)) [spoken addObject:[self sourceTextForPhase:self.displayPhase]];
-    if (self.displayPhase == GBTDisplayPhaseMoving) [spoken addObject:[NSString stringWithFormat:@"另外有 %ld %@正在移動", (long)self.movedCounterCount, self.sequence.context.itemUnit]];
+    self.sourceView.detailLabel.hidden = self.isBuild ? !settled : (poolCount != 0 || self.displayPhase == GBTDisplayPhaseMoving);
+    NSMutableArray<NSString *> *spoken = [NSMutableArray arrayWithObjects:self.legendText, state, nil];
+    GroupingAppendCounts(spoken, counts, self.sequence.context);
+    if (self.currentStep.poolCountAfter || (self.isBuild && self.isTransform && self.displayPhase == GBTDisplayPhaseBefore)) [spoken addObject:source];
+    if (self.displayPhase == GBTDisplayPhaseMoving) [spoken addObject:[NSString stringWithFormat:@"另外有 %ld %@正在移動", (long)self.currentStep.transferCount, self.sequence.context.itemUnit]];
     [spoken addObject:self.answerText];
     if (self.remainderText.length) [spoken addObject:self.remainderText];
     self.accessibilityValue = [spoken componentsJoinedByString:@"。"];
 }
-- (CGRect)currentTransformationRect {
-    if (!self.isTransform || !self.renderedLayout || !self.sourceView) return CGRectNull;
-    GBTLayout *layout = self.renderedLayout;
-    CGRect region = CGRectNull;
-    NSInteger movedIndex = 0;
-    for (NSInteger group = 0; group < (NSInteger)self.currentStep.groupCountsAfter.count; group++) {
+- (void)visitTransfers:(void (^)(GroupingCounterView *counter, CGPoint start, CGPoint end))visit {
+    GBTLayout layout = _renderedLayout;
+    NSInteger sourceIndex = self.isBuild ? 0 : self.currentStep.poolCountAfter.integerValue;
+    for (NSNumber *activeGroup in self.currentStep.activeGroupIndices) {
+        NSInteger group = activeGroup.integerValue;
         NSInteger before = group < (NSInteger)self.currentStep.groupCountsBefore.count ? self.currentStep.groupCountsBefore[group].integerValue : 0;
-        CGRect card = layout.groupFrames[group].CGRectValue;
-        for (NSInteger item = before; item < self.currentStep.groupCountsAfter[group].integerValue; item++) {
-            NSInteger sourceIndex = self.isBuild ? movedIndex : self.currentStep.poolCountAfter.integerValue + movedIndex;
-            CGPoint start = [self counterCenter:sourceIndex inWidth:CGRectGetWidth(layout.sourceFrame) y:layout.sourceCounterY unitSize:layout.sourceUnitSize columns:layout.sourceColumns];
-            start.x += CGRectGetMinX(layout.sourceFrame); start.y += CGRectGetMinY(layout.sourceFrame);
-            CGPoint end = [self counterCenter:item inWidth:CGRectGetWidth(card) y:layout.groupCounterY unitSize:layout.groupUnitSize columns:5];
-            end.x += CGRectGetMinX(card); end.y += CGRectGetMinY(card);
-            CGRect source = CGRectMake(start.x - layout.sourceUnitSize / 2, start.y - layout.sourceUnitSize / 2, layout.sourceUnitSize, layout.sourceUnitSize);
-            CGRect destination = CGRectMake(end.x - layout.groupUnitSize / 2, end.y - layout.groupUnitSize / 2, layout.groupUnitSize, layout.groupUnitSize);
-            region = CGRectUnion(region, CGRectUnion(source, destination));
-            movedIndex++;
+        GroupingCardView *card = self.groupViews[group];
+        for (NSInteger item = before; item < (NSInteger)card.counters.count; item++) {
+            GroupingCounterView *counter = card.counters[item];
+            CGPoint localStart = GroupingCounterCenter(sourceIndex++, self.sourceView.bounds, layout.sourceCounterY,
+                layout.sourceUnitSize, layout.sourceColumns, layout.sourceColumns == 10);
+            CGPoint start = [self.sourceView convertPoint:localStart toView:self.contentView];
+            CGPoint localEnd = GroupingCounterCenter(item, card.bounds, layout.groupCounterY, layout.groupUnitSize, 5, NO);
+            CGPoint end = [card convertPoint:localEnd toView:self.contentView];
+            visit(counter, start, end);
         }
     }
+}
+- (CGRect)currentTransformationRect {
+    if (!self.isTransform || !_renderedLayout.width || !self.sourceView) return CGRectNull;
+    CGFloat sourceSize = _renderedLayout.sourceUnitSize;
+    CGFloat targetSize = _renderedLayout.groupUnitSize;
+    __block CGRect region = CGRectNull;
+    [self visitTransfers:^(__unused GroupingCounterView *counter, CGPoint start, CGPoint end) {
+        CGRect source = CGRectMake(start.x - sourceSize / 2, start.y - sourceSize / 2, sourceSize, sourceSize);
+        CGRect destination = CGRectMake(end.x - targetSize / 2, end.y - targetSize / 2, targetSize, targetSize);
+        region = CGRectUnion(region, CGRectUnion(source, destination));
+    }];
     return region;
 }
 - (BOOL)canAnimate {
-    if (!self.currentStep || !self.window || !ChildUI.motionEnabled || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return NO;
-    for (UIView *view = self; view; view = view.superview) if (view.hidden || view.alpha <= 0.01) return NO;
-    return CGRectGetWidth(self.bounds) > 0 && CGRectGetHeight(self.bounds) > 0;
+    return self.currentStep && TeachingViewCanAnimate(self)
+        && CGRectGetWidth(self.bounds) > 0 && CGRectGetHeight(self.bounds) > 0;
 }
 - (void)animateCurrentAction {
     if (!self.isTransform || !self.contentView || !self.sourceView) return;
-    GBTLayout *layout = self.renderedLayout;
-    NSInteger movedIndex = 0;
-    for (NSInteger group = 0; group < (NSInteger)self.currentStep.groupCountsAfter.count; group++) {
-        NSInteger before = group < (NSInteger)self.currentStep.groupCountsBefore.count ? self.currentStep.groupCountsBefore[group].integerValue : 0;
-        for (NSInteger item = before; item < self.currentStep.groupCountsAfter[group].integerValue; item++) {
-            GBTCounterView *counter = self.groupCounters[group][item];
-            GBTTransfer *transfer = [[GBTTransfer alloc] init];
-            transfer.counter = counter;
-            transfer.destinationView = counter.superview;
-            transfer.destinationFrame = counter.frame;
-            transfer.settledColor = counter.counterColor;
-            transfer.end = [counter.superview convertPoint:counter.center toView:self.contentView];
-            NSInteger sourceIndex = self.isBuild ? movedIndex : self.currentStep.poolCountAfter.integerValue + movedIndex;
-            CGPoint source = [self counterCenter:sourceIndex inWidth:CGRectGetWidth(self.sourceView.bounds) y:layout.sourceCounterY unitSize:layout.sourceUnitSize columns:layout.sourceColumns];
-            transfer.start = [self.sourceView convertPoint:source toView:self.contentView];
-            transfer.sourceUnitSize = layout.sourceUnitSize;
-            [counter removeFromSuperview];
-            [self.contentView addSubview:counter];
-            counter.bounds = CGRectMake(0, 0, transfer.sourceUnitSize, transfer.sourceUnitSize);
-            counter.center = transfer.start;
-            counter.counterColor = self.isBuild ? transfer.settledColor : ChildUI.skyBlue;
-            [self.transfers addObject:transfer];
-            movedIndex++;
-        }
-    }
-    NSMutableArray<NSValue *> *sourcePoints = [NSMutableArray arrayWithCapacity:self.transfers.count];
-    for (GBTTransfer *transfer in self.transfers) [sourcePoints addObject:[NSValue valueWithCGPoint:transfer.start]];
+    NSMutableArray<NSValue *> *sourcePoints = [NSMutableArray array];
+    [self visitTransfers:^(GroupingCounterView *counter, CGPoint start, CGPoint end) {
+        GBTTransfer *transfer = [[GBTTransfer alloc] init];
+        transfer.counter = counter;
+        transfer.destinationView = counter.superview;
+        transfer.destinationFrame = counter.frame;
+        transfer.settledColor = counter.color;
+        transfer.end = end;
+        [self.transfers addObject:transfer];
+        [sourcePoints addObject:[NSValue valueWithCGPoint:start]];
+    }];
     NSComparator pointOrder = ^NSComparisonResult(NSValue *left, NSValue *right) {
         CGPoint a = left.CGPointValue, b = right.CGPointValue;
         if (fabs(a.x - b.x) > 0.1) return a.x < b.x ? NSOrderedAscending : NSOrderedDescending;
@@ -581,17 +502,20 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     NSArray<GBTTransfer *> *orderedTargets = [self.transfers sortedArrayUsingComparator:^NSComparisonResult(GBTTransfer *a, GBTTransfer *b) {
         return pointOrder([NSValue valueWithCGPoint:a.end], [NSValue valueWithCGPoint:b.end]);
     }];
-    for (NSUInteger i = 0; i < orderedTargets.count; i++) {
-        orderedTargets[i].start = sourcePoints[i].CGPointValue;
-        orderedTargets[i].counter.center = orderedTargets[i].start;
+    for (NSUInteger i = 0; i < orderedTargets.count; i++) orderedTargets[i].start = sourcePoints[i].CGPointValue;
+    CGFloat size = _renderedLayout.sourceUnitSize;
+    UIColor *poolColor = ChildUI.skyBlue;
+    for (GBTTransfer *transfer in self.transfers) {
+        GroupingCounterView *counter = transfer.counter;
+        [self.contentView addSubview:counter];
+        counter.bounds = CGRectMake(0, 0, size, size);
+        counter.center = transfer.start;
+        if (!self.isBuild) counter.color = poolColor;
     }
     self.displayPhase = GBTDisplayPhaseBefore;
     [self updateStateLabels];
     self.animationStartTime = CACurrentMediaTime();
-    GBTWeakDisplayLinkTarget *target = [[GBTWeakDisplayLinkTarget alloc] init];
-    target.target = self;
-    self.animationDisplayLink = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
-    [self.animationDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    self.animationDisplayLink = TeachingStartDisplayLink(self, ^(id board, CADisplayLink *link) { [board animationTick:link]; });
 }
 - (void)renderAnimationAtProgress:(CGFloat)progress {
     if (!self.animationDisplayLink) return;
@@ -604,13 +528,15 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     CGFloat t = travel * travel * (3 - 2 * travel);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    CGFloat arc = sin(M_PI * t) * 20;
+    CGFloat sourceSize = _renderedLayout.sourceUnitSize;
+    UIColor *poolColor = ChildUI.skyBlue;
     for (GBTTransfer *transfer in self.transfers) {
-        CGFloat arc = sin(M_PI * t) * 20;
-        CGFloat unitSize = transfer.sourceUnitSize + (CGRectGetWidth(transfer.destinationFrame) - transfer.sourceUnitSize) * t;
+        CGFloat unitSize = sourceSize + (CGRectGetWidth(transfer.destinationFrame) - sourceSize) * t;
         transfer.counter.bounds = CGRectMake(0, 0, unitSize, unitSize);
         transfer.counter.center = CGPointMake(transfer.start.x + (transfer.end.x - transfer.start.x) * t,
             transfer.start.y + (transfer.end.y - transfer.start.y) * t - arc);
-        transfer.counter.counterColor = travel >= 1 ? transfer.settledColor : (self.isBuild ? transfer.settledColor : ChildUI.skyBlue);
+        transfer.counter.color = travel >= 1 || self.isBuild ? transfer.settledColor : poolColor;
     }
     [CATransaction commit];
 }
@@ -624,10 +550,9 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (GBTTransfer *transfer in self.transfers) {
-        [transfer.counter removeFromSuperview];
         [transfer.destinationView addSubview:transfer.counter];
         transfer.counter.frame = transfer.destinationFrame;
-        transfer.counter.counterColor = transfer.settledColor;
+        transfer.counter.color = transfer.settledColor;
     }
     [CATransaction commit];
     [self.transfers removeAllObjects];
@@ -636,15 +561,12 @@ typedef NS_ENUM(NSInteger, GBTDisplayPhase) {
     [self updateStateLabels];
 }
 - (void)stopForNotification:(NSNotification *)notification { [self cancelAnimations]; }
-- (void)contentSizeChanged:(NSNotification *)notification {
+- (void)contentSizeChanged:(id)sender {
     [self cancelAnimations];
+    _measuredLayout = (GBTLayout){0};
     self.needsSnapshotLayout = YES;
     [self invalidateIntrinsicContentSize];
     [self setNeedsLayout];
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    if (![previousTraitCollection.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]) [self contentSizeChanged:nil];
 }
 - (void)didMoveToWindow { [super didMoveToWindow]; if (!self.window) [self cancelAnimations]; }
 - (void)didMoveToSuperview { [super didMoveToSuperview]; if (!self.superview) [self cancelAnimations]; }

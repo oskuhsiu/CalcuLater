@@ -10,9 +10,15 @@
 
 | 入口 | 內容 | 適合 |
 |---|---|---|
-| 📘 **學一學**（Lessons） | L1～L5 加減課（5 以內 / 10 以內 / 不退位減 / 合十法 / 破十法）+ 九九乘法表（分段解鎖 + TTS 朗讀） | 5～6 歲剛接觸數學 |
-| ✏️ **練一練**（Drills） | 20 以內 / 100 以內 / 三位數加減 + 直式進退位視覺化（含 spring 逐位揭露動畫） | 7～8 歲熟練計算 |
+| 📘 **學一學**（Lessons） | L1～L5 加減課、二年級直式乘法、九九乘法表與分段練習 | 從加減、九九乘法開始，練習進退位和部分積 |
+| ✏️ **練一練**（Drills） | 20 以內、100 以內或三位數的運算，搭配逐步進退位與分組教學 | 7～8 歲熟練計算 |
 | 🤔 **想一想**（Word Problems） | 195 個應用題模板，對齊 108 課綱 G1～G3，含未知數逆推、二步驟、有餘除法、分數識別、單位換算 | 全年齡（按年級選） |
+
+### 二年級乘法
+
+在「學一學」點「二年級乘法」，可選九九乘法表、兩位數 × 一位數或兩位數 × 兩位數。兩門直式課先看可朗讀的示範，再做 10 題練習。
+
+在直式示範或「看怎麼算」開啟的解說中，按「一步一步看」可用左右箭頭逐步查看。按「看完整做法」即可回到整題解說。
 
 ### 練習長度與手寫引導
 
@@ -37,7 +43,7 @@
 
 ## 應用題：對齊 108 課綱 G1～G3
 
-`WordProblemTemplate.m` 共 **195 個模板**，覆蓋以下課綱項目：
+`WordProblemCatalog.plist` 收錄 **195 個模板**，按年級對應下列課綱項目。
 
 ### 一年級（G1，63 模板）
 - 100 以內加減（不進退位 + 進退位）
@@ -60,6 +66,8 @@
 - 分數初步（真分數識別）
 - 單位換算（時/分/秒、公里/公尺/公分、公斤/公克、公升/毫升）
 
+同一輪 10 題內不會重複模板，無限練習也會避開最近 9 題的模板。分數選項的數值各不相同。
+
 生活情境包含分類與等量補足、反向比較、數線距離、雙向名次、閱讀末頁、變動後比較、路線差、時刻與時長、預算與盤點差、逆求單價、長度倍數、完整材料段數，以及集合與時間進度分數。
 
 ### 題型特殊渲染
@@ -79,7 +87,7 @@
 
 ### 平台與框架
 - iOS（Objective-C + UIKit；Xcode 16 file-system synchronized groups）
-- 程式建構 layout（無 Storyboard）；最小支援版本見 `Info.plist`
+- 支援 iOS 18.2 以上。畫面由 UIKit 程式建構，啟動畫面使用 `LaunchScreen.storyboard`。
 - 鎖定淺色模式（`UIUserInterfaceStyle = Light`，兒童 app 不需深色）
 
 ### 主要模組
@@ -87,16 +95,16 @@
 Calcu Later/
 ├── 資料模型
 │   ├── ArithmeticProblem        標準算式
-│   ├── ArithmeticSolution       直式步驟（含 carry/borrow）
+│   ├── ArithmeticTeachingSequence  加減直式與位值交換步驟
 │   ├── WordProblem              應用題（含 missingAddend/Subtrahend/Minuend、二步驟、分數）
-│   ├── WordProblemTemplate      題型模板 + Catalog
+│   ├── WordProblemTemplate      題型模板與載入
+│   ├── WordProblemCatalog.plist 應用題內容與出題條件
 │   └── WordProblemGenerator     隨機抽題 + 約束驗證
 │
-├── 視覺化提示（HintView）
-│   ├── AdditionHintView         加法直式（彩色進位帽）
-│   ├── SubtractionHintView      減法直式（三層借位 + 6 色循環）
-│   ├── AnimatedHintView         spring 逐位揭露 + 音效
-│   └── MakeBreakTenHintView     合十法 / 破十法
+├── 教學畫面
+│   ├── MathConceptView          點點圖、等分和分數
+│   ├── VerticalArithmeticBoardView  加減直式進退位
+│   └── LessonIntroView           合十法 / 破十法十格教學
 │
 ├── 答題介面
 │   ├── MultipleChoiceAnswerView 4 選 1（整數 + 字串雙模式）
@@ -105,14 +113,14 @@ Calcu Later/
 │
 ├── 三大入口 ViewController
 │   ├── MainMenuViewController
-│   ├── LessonsHomeViewController + LessonViewController + LessonProgressStore
-│   ├── ViewController（刷題）
-│   └── WordProblemHomeViewController + WordProblemViewController
+│   ├── LessonsHomeViewController + LessonProgressStore
+│   ├── WordProblemHomeViewController
+│   └── PracticeViewController（課程練習、計算練習、應用題）
 │
 ├── 系統
 │   ├── SettingsManager / SettingsViewController
 │   ├── SoundManager（SystemSoundID + UINotificationFeedbackGenerator）
-│   ├── MascotView（梅西老師，6 種情緒）
+│   ├── MascotView（梅西老師）
 │   └── ChildUIKit（共用視覺常數）
 ```
 
@@ -150,7 +158,7 @@ xcodebuild test -project "Calcu Later.xcodeproj" -scheme "Calcu Later" \
 | Suite | 數量 | 涵蓋 |
 |---|---|---|
 | `WordProblemGeneratorTests` | 12 | 各年級數值範圍、missing addend/subtrahend/minuend invariants、二步驟、有餘除法、分數真分數、MCQ 選項涵蓋率 |
-| `SmokeTests` | 8 | VC 初始化、make/break ten hint configure |
+| `SmokeTests` | 5 | 首頁、課程、乘法表及練習畫面初始化 |
 | `DistractorGeneratorTests` | 6 | 干擾項唯一性、不含正解、非負 |
 | `ProblemGeneratorTests` | ~10 | drill tier、運算子篩選 |
 | `Calcu_LaterUITestsLaunchTests` | 4 | UI 啟動 smoke |
@@ -176,14 +184,7 @@ xcodebuild test -project "Calcu Later.xcodeproj" -scheme "Calcu Later" \
 
 ## 角色與品牌
 
-**梅西老師**（math 諧音）— 自製 chibi 風格小老師（戴眼鏡、拿教鞭、抱書本），6 種情緒 frame（portrait / desk 各 3 frame），對應 `MascotView.h` 的 `MascotEmotion` enum：
-
-- `idle`（微浮動）
-- `happy`（答對放大）
-- `cheering`（5 連對大跳）
-- `shake`（答錯柔搖頭）
-- `thinking`（傾斜）
-- `talking`（說話擺動）
+**梅西老師**（math 諧音）是首頁與練習畫面的陪讀角色。待機時微浮動，選對答案會放大，答錯時會輕輕傾斜。
 
 無外部美術授權限制，可自由改編。
 
@@ -191,20 +192,6 @@ xcodebuild test -project "Calcu Later.xcodeproj" -scheme "Calcu Later" \
 
 ## 文件
 
-- **`PLAN.md`** — 完整開發計畫，按 Phase 1～12 記錄已完成 / 延後 / v2 項目。每動工一階段就 update。
+- **`PLAN.md`** — 開發計畫與視覺規範。
 - **`PLAN.md` §1** — 視覺語言（Design System）：配色、字體、間距、動畫原則、無障礙準則。所有新 UI 都該先回頭看這節。
 - **`CalcuLaterAndroid/`** — Android 對照版（部分直式 UI 是 iOS 的參考來源）。
-
----
-
-## 已知缺口（v1 收尾 / v2 範圍）
-
-- ❌ Dynamic Type / 高對比 / iPad 大畫面排版未實機驗證
-- ❌ `SubtractionHintView` 手機橫向窄場景未驗證
-- ❌ XCUITest 端到端流程缺
-- ⏸ 直式乘法、長除法（v2，Android 也尚未實作）
-- ⏸ 同分母分數加減（v2，model 需擴展）
-- ⏸ 九九乘法自製錄音音檔（目前用 TTS 暫代）
-- ⏸ 雲端 TTS 預烤梅西語音（PLAN §12 已調研，待決定）
-
-詳細缺口清單見 `PLAN.md` §10 與 §13.4 / §16.5。

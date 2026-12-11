@@ -24,8 +24,6 @@
     // Sanity 大量抽題：對每個年級各抽 (templates.count × 30) 次以高機率涵蓋所有 templateID。
     // 同時用 NSCountedSet 追蹤命中分佈，確認沒有 templateID 從未被選中
     // （pickTemplate 死循環 / pool 為空之類的 regression 會被這條抓到）。
-    // 過去版本用 `for (t in all) for (30 次) generateForGrade:t.grade`，但內層仍隨機抽
-    // 模板，並不是真的「每個模板各 30 次」；改成顯式做覆蓋斷言更誠實。
     NSArray<WordProblemTemplate *> *all = [WordProblemCatalog allTemplates];
     XCTAssertGreaterThan(all.count, 100, @"題庫應 > 100 個模板");
 
@@ -34,8 +32,9 @@
         // 抽樣次數刻意拉高：一年級新增的「兩個都是個位數就高機率重抽」軟過濾，
         // 會讓少數「保證個位＋個位」模板（如 g1_add_candy）被選為最終題的機率變很低。
         // 30 次/模板在這種偏斜分佈下，覆蓋斷言會有約 2% 偶發失敗；80 次可把它壓到可忽略。
+        WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:t.grade];
         for (NSInteger i = 0; i < 80; i++) {
-            WordProblem *p = [WordProblemGenerator generateForGrade:t.grade];
+            WordProblem *p = provide(nil);
             XCTAssertNotNil(p);
             XCTAssertGreaterThan(p.answer, -1, @"答案不可為負: %@", p.templateID);
             XCTAssertGreaterThan(p.number1, 0);
@@ -51,6 +50,44 @@
     }
 }
 
+- (void)testGradeOneRegroupingTemplatesProduceTheIntendedCalculations {
+    NSUInteger checked = 0;
+    for (WordProblemTemplate *template in [WordProblemCatalog templatesForGrade:1]) {
+        WordProblemNumberPattern pattern = template.details.numberPattern;
+        if (pattern == WordProblemNumberPatternAny) continue;
+        checked++;
+        for (NSUInteger draw = 0; draw < 32; draw++) {
+            WordProblem *problem = [WordProblemGenerator generateOnceFromTemplates:@[template] grade:1 excluding:nil];
+            XCTAssertNotNil(problem, @"%@", template.templateID);
+            XCTAssertTrue(problem.strategyText.length > 0, @"%@", template.templateID);
+            NSInteger a = problem.number1;
+            NSInteger b = problem.number2;
+            if (pattern == WordProblemNumberPatternRoundTens) {
+                XCTAssertEqual(a % 10, 0);
+                XCTAssertEqual(b % 10, 0);
+            } else {
+                BOOL regrouping = [problem.operatorSymbol isEqualToString:@"+"]
+                    ? a % 10 + b % 10 >= 10 : a % 10 < b % 10;
+                XCTAssertEqual(regrouping, pattern == WordProblemNumberPatternWithRegrouping, @"%@", template.templateID);
+            }
+        }
+    }
+    XCTAssertEqual(checked, 17u);
+}
+
+- (void)testProviderKeepsNineRecentTemplatesOutOfEachDraw {
+    for (NSInteger grade = 1; grade <= 3; grade++) {
+        WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:grade];
+        NSMutableArray<NSString *> *recent = [NSMutableArray array];
+        for (NSUInteger sample = 0; sample < 300; sample++) {
+            NSString *identifier = provide(nil).templateID;
+            XCTAssertFalse([recent containsObject:identifier], @"%@", identifier);
+            [recent addObject:identifier];
+            if (recent.count > 9) [recent removeObjectAtIndex:0];
+        }
+    }
+}
+
 #pragma mark - Missing Addend
 
 - (void)testMissingAddendInternalCalculation {
@@ -58,14 +95,15 @@
     NSArray<WordProblemTemplate *> *g1 = [WordProblemCatalog templatesForGrade:1];
     WordProblemTemplate *missTemplate = nil;
     for (WordProblemTemplate *t in g1) {
-        if (t.missingAddend) { missTemplate = t; break; }
+        if (t.details.missingAddend) { missTemplate = t; break; }
     }
     XCTAssertNotNil(missTemplate, @"G1 應該至少有一個 missingAddend 模板");
 
     // 連續抽 200 題（即使被排序到別的模板也沒關係，只驗中籤到 missingAddend 的）
     NSInteger checked = 0;
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:1];
     for (NSInteger i = 0; i < 200; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:1];
+        WordProblem *p = provide(nil);
         if (!p.missingAddend) continue;
         checked++;
         XCTAssertEqual(p.answer, p.number1 - p.number2,
@@ -81,8 +119,9 @@
 - (void)testRemainderDivisionInvariants {
     // 三年級題庫應有 requireRemainder 模板；抽到時 remainder > 0 且 answer 為商。
     NSInteger checked = 0;
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:3];
     for (NSInteger i = 0; i < 500; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:3];
+        WordProblem *p = provide(nil);
         if (p.remainder == 0) continue;
         checked++;
         // 等式應該滿足: number1 = answer * number2 + remainder
@@ -103,8 +142,9 @@
 
 - (void)testGrade1AnswersWithin100 {
     // G1 加減答案應在 100 以內（少數退位題可能略低；上限即可）
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:1];
     for (NSInteger i = 0; i < 300; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:1];
+        WordProblem *p = provide(nil);
         XCTAssertLessThanOrEqual(p.answer, 100, @"G1 答案應 ≤ 100 (%@)", p.templateID);
         XCTAssertLessThanOrEqual(p.number1, 100, @"G1 number1 應 ≤ 100");
         XCTAssertLessThanOrEqual(p.number2, 100, @"G1 number2 應 ≤ 100");
@@ -112,16 +152,18 @@
 }
 
 - (void)testGrade2AnswersWithin1000 {
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:2];
     for (NSInteger i = 0; i < 300; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:2];
+        WordProblem *p = provide(nil);
         // 乘法 9×9=81 在 G2 仍合理；加減上限 999；放寬到 1000
         XCTAssertLessThanOrEqual(p.answer, 1000, @"G2 答案應 ≤ 1000 (%@)", p.templateID);
     }
 }
 
 - (void)testGrade3AnswersWithin10000 {
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:3];
     for (NSInteger i = 0; i < 300; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:3];
+        WordProblem *p = provide(nil);
         XCTAssertLessThanOrEqual(p.answer, 10000, @"G3 答案應 ≤ 10000 (%@)", p.templateID);
     }
 }
@@ -130,8 +172,9 @@
 
 - (void)testMissingSubtrahendInvariants {
     NSInteger checked = 0;
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:1];
     for (NSInteger i = 0; i < 300; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:1];
+        WordProblem *p = provide(nil);
         if (!p.missingSubtrahend) continue;
         checked++;
         // a - ? = b → answer = a - b > 0
@@ -150,8 +193,9 @@
     NSInteger checked = 0;
     // grade 1 起：一年級新增「連續式」（連加 / 連減 / 加減混合）二步驟題，一併驗證其不變式。
     for (NSInteger grade = 1; grade <= 3; grade++) {
+        WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:grade];
         for (NSInteger i = 0; i < 400; i++) {
-            WordProblem *p = [WordProblemGenerator generateForGrade:grade];
+            WordProblem *p = provide(nil);
             if (!p.operator2) continue;
             checked++;
             // 重算驗證: applyOp(applyOp(a, op1, b), op2, c) == answer
@@ -182,8 +226,9 @@
 
 - (void)testMissingMinuendInvariants {
     NSInteger checked = 0;
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:1];
     for (NSInteger i = 0; i < 300; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:1];
+        WordProblem *p = provide(nil);
         if (!p.missingMinuend) continue;
         checked++;
         // ? − number1 = number2 → answer = number1 + number2
@@ -201,8 +246,9 @@
 
 - (void)testFractionProblemsAreProperFractions {
     NSInteger checked = 0;
+    WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:3];
     for (NSInteger i = 0; i < 400; i++) {
-        WordProblem *p = [WordProblemGenerator generateForGrade:3];
+        WordProblem *p = provide(nil);
         if (!p.isFractionAnswer) continue;
         checked++;
         XCTAssertGreaterThan(p.answerNumerator, 0);
@@ -237,6 +283,12 @@
             NSInteger d = [parts[1] integerValue];
             XCTAssertGreaterThan(n, 0);
             XCTAssertLessThan(n, d, @"選項必為真分數: %@", s);
+            for (NSString *other in choices) {
+                if ([s isEqualToString:other]) continue;
+                NSArray *fraction = [other componentsSeparatedByString:@"/"];
+                XCTAssertNotEqual(n * [fraction[1] integerValue], d * [fraction[0] integerValue],
+                    @"不同選項不應表示同一個分數: %@", choices);
+            }
         }
     }
 }
@@ -247,8 +299,9 @@
     // intermediate（第一步結果）是孩子最典型的「忘了第二步」錯誤；MCQ 必須包含它。
     NSInteger checked = 0;
     for (NSInteger grade = 1; grade <= 3; grade++) {
+        WordProblem * (^provide)(id) = [WordProblemGenerator questionProviderForGrade:grade];
         for (NSInteger i = 0; i < 400; i++) {
-            WordProblem *wp = [WordProblemGenerator generateForGrade:grade];
+            WordProblem *wp = provide(nil);
             if (!wp.operator2) continue;
             // intermediate 等於 answer 時無法當干擾項（會剔除），跳過驗證
             if (wp.intermediate == wp.answer) continue;
@@ -275,12 +328,12 @@
     NSPredicate *match = [NSPredicate predicateWithFormat:@"templateID == %@", templateID];
     WordProblemTemplate *source = [[WordProblemCatalog allTemplates] filteredArrayUsingPredicate:match].firstObject;
     XCTAssertNotNil(source);
+    WordProblemTemplateDetails details = source.details;
+    details.minA = details.maxA = a;
+    details.minB = details.maxB = b;
+    details.minC = details.maxC = c;
     WordProblemTemplate *fixed = [[WordProblemTemplate alloc] initWithID:source.templateID grade:source.grade
-        operator:source.operatorSymbol pattern:source.storyPattern unit:source.unit minA:a maxA:a minB:b maxB:b
-        requireAGreaterEqB:source.requireAGreaterEqualB requireDivisible:source.requireDivisible
-        missingAddend:source.missingAddend missingSubtrahend:source.missingSubtrahend missingMinuend:source.missingMinuend
-        requireRemainder:source.requireRemainder operator2:source.operator2 minC:c maxC:c isFraction:source.isFraction
-        groupingContext:source.groupingContext strategyPattern:source.strategyPattern];
+        operator:source.operatorSymbol pattern:source.storyPattern unit:source.unit details:details];
     WordProblem *problem = [WordProblemGenerator generateOnceFromTemplates:@[fixed] grade:source.grade excluding:nil];
     XCTAssertNotNil(problem);
     return problem;

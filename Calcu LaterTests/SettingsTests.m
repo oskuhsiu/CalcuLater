@@ -182,16 +182,20 @@
     return [table.dataSource tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:section]];
 }
 
-- (UILabel *)label:(NSString *)identifier inView:(UIView *)view {
-    if ([view isKindOfClass:UILabel.class] && [view.accessibilityIdentifier isEqualToString:identifier]) return (UILabel *)view;
+- (UILabel *)labelWithText:(NSString *)text inView:(UIView *)view {
+    if ([view isKindOfClass:UILabel.class] && [((UILabel *)view).text isEqualToString:text]) return (UILabel *)view;
     for (UIView *child in view.subviews) {
-        UILabel *match = [self label:identifier inView:child];
+        UILabel *match = [self labelWithText:text inView:child];
         if (match) return match;
     }
     return nil;
 }
-- (UILabel *)titleInCell:(UITableViewCell *)cell { return [self label:@"settings.row.title" inView:cell.contentView]; }
-- (UILabel *)detailInCell:(UITableViewCell *)cell { return [self label:@"settings.row.detail" inView:cell.contentView]; }
+- (UILabel *)titleInCell:(UITableViewCell *)cell {
+    return [self labelWithText:((UIListContentConfiguration *)cell.contentConfiguration).text inView:cell.contentView];
+}
+- (UILabel *)detailInCell:(UITableViewCell *)cell {
+    return [self labelWithText:((UIListContentConfiguration *)cell.contentConfiguration).secondaryText inView:cell.contentView];
+}
 
 - (void)testSettingsNavigationUsesLocalOpaqueAppearancesForEveryScrollState {
     SettingsViewController *controller = [[SettingsViewController alloc] initWithSettingsManager:[self freshManager]];
@@ -299,21 +303,32 @@
 - (void)testLongSettingsRowsFitTheirWholeTextChainAtNarrowAndLargeTypeSizes {
     SettingsViewController *controller = [[SettingsViewController alloc] initWithSettingsManager:[self freshManager]];
     UITableView *table = [self tableForController:controller];
+    for (NSIndexPath *path in @[[NSIndexPath indexPathForRow:0 inSection:0], [NSIndexPath indexPathForRow:0 inSection:2]]) {
+        [table scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionTop animated:NO];
+        [table layoutIfNeeded];
+        XCTAssertNotNil([table cellForRowAtIndexPath:path]);
+        CGRect row = [table rectForRowAtIndexPath:path];
+        XCTAssertGreaterThanOrEqual(row.size.height, 64.0);
+    }
     // Component sizing check only. The UI matrix separately sets real system
     // Dynamic Type and inspects the table's actual on-screen rows.
     for (NSNumber *pointSize in @[@20, @64]) {
         UITableViewCell *cell = [self cellInTable:table section:1 row:2];
+        UIListContentConfiguration *configuration = [(UIListContentConfiguration *)cell.contentConfiguration copy];
+        configuration.textProperties.font = [UIFont systemFontOfSize:pointSize.doubleValue];
+        configuration.secondaryTextProperties.font = [UIFont systemFontOfSize:pointSize.doubleValue * 0.85];
+        cell.contentConfiguration = configuration;
+        XCTAssertTrue([cell.contentView isKindOfClass:UIListContentView.class]);
+        UIListContentView *content = (UIListContentView *)cell.contentView;
         UILabel *title = [self titleInCell:cell];
         UILabel *detail = [self detailInCell:cell];
         XCTAssertNotNil(title);
         XCTAssertNotNil(detail);
-        title.font = [UIFont systemFontOfSize:pointSize.doubleValue];
-        detail.font = [UIFont systemFontOfSize:pointSize.doubleValue * 0.85];
         for (NSNumber *width in @[@260, @353]) {
-            cell.contentView.bounds = CGRectMake(0, 0, width.doubleValue, 1000);
-            [cell.contentView setNeedsLayout];
-            [cell.contentView layoutIfNeeded];
-            CGSize fitted = [cell.contentView systemLayoutSizeFittingSize:CGSizeMake(width.doubleValue, 0)
+            content.bounds = CGRectMake(0, 0, width.doubleValue, 1000);
+            [content setNeedsLayout];
+            [content layoutIfNeeded];
+            CGSize fitted = [content systemLayoutSizeFittingSize:CGSizeMake(width.doubleValue, 0)
                 withHorizontalFittingPriority:UILayoutPriorityRequired
                 verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
             CGFloat textWidth = width.doubleValue - 40;
@@ -321,8 +336,13 @@
                 + [detail sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height;
             XCTAssertGreaterThan(fitted.height, 64.0);
             XCTAssertGreaterThanOrEqual(fitted.height + 1, fullTextHeight + 34);
-            XCTAssertFalse(title.translatesAutoresizingMaskIntoConstraints);
-            XCTAssertFalse(detail.translatesAutoresizingMaskIntoConstraints);
+            content.bounds = (CGRect){CGPointZero, fitted};
+            [content setNeedsLayout];
+            [content layoutIfNeeded];
+            CGRect primary = content.textLayoutGuide.layoutFrame, secondary = content.secondaryTextLayoutGuide.layoutFrame;
+            XCTAssertTrue(CGRectContainsRect(CGRectInset(content.bounds, -1, -1), CGRectUnion(primary, secondary)));
+            XCTAssertGreaterThanOrEqual(primary.size.height + 1, [title sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height);
+            XCTAssertGreaterThanOrEqual(secondary.size.height + 1, [detail sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height);
         }
     }
 }

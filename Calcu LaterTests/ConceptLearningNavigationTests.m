@@ -4,9 +4,8 @@
 #import "VerticalTeachingViewController.h"
 #import "GroupingTeachingViewController.h"
 #import "LessonsHomeViewController.h"
-#import "LessonViewController.h"
+#import "PracticeViewController.h"
 #import "OperationTableViewController.h"
-#import "MultiplicationTableViewController.h"
 #import "Lesson.h"
 #import "LessonProgressStore.h"
 #import "ArithmeticProblem.h"
@@ -155,7 +154,7 @@
     [controller loadViewIfNeeded];
     UICollectionView *collection = [controller valueForKey:@"collectionView"];
     id<UICollectionViewDelegate> delegate = (id)controller;
-    NSArray<Lesson *> *lessons = [LessonCatalog addSubLessons];
+    NSArray<Lesson *> *lessons = [[LessonCatalog addSubLessons] arrayByAddingObjectsFromArray:[LessonCatalog gradeTwoMultiplicationLessons]];
     NSArray<ConceptLearningPath *> *paths = [ConceptLearningPath allPaths];
     NSArray<NSNumber *> *counts = @[@(lessons.count), @(paths.count), @3];
     for (NSInteger section = 0; section < (NSInteger)counts.count; section++) {
@@ -166,7 +165,7 @@
             XCTAssertNotNil(destination);
             XCTAssertEqual(destination.modalPresentationStyle, UIModalPresentationFullScreen);
             if (section == 0) {
-                XCTAssertTrue([destination isKindOfClass:LessonViewController.class]);
+                XCTAssertTrue([destination isKindOfClass:PracticeViewController.class]);
                 Lesson *actual = [destination valueForKey:@"lesson"];
                 XCTAssertEqualObjects(actual.lessonID, lessons[item].lessonID);
                 XCTAssertEqualObjects(actual.title, lessons[item].title);
@@ -177,11 +176,12 @@
                 ConceptLearningPath *actual = [destination valueForKey:@"path"];
                 XCTAssertEqualObjects(actual.pathID, paths[item].pathID);
                 XCTAssertEqualObjects(actual.firstExample.equationText, paths[item].firstExample.equationText);
-            } else if (item < 2) {
-                XCTAssertTrue([destination isKindOfClass:OperationTableViewController.class]);
-                XCTAssertEqual([[destination valueForKey:@"kind"] integerValue], item == 0 ? OperationTableKindAddition : OperationTableKindSubtraction);
             } else {
-                XCTAssertTrue([destination isKindOfClass:MultiplicationTableViewController.class]);
+                const OperationTableKind kinds[] = {
+                    OperationTableKindAddition, OperationTableKindSubtraction, OperationTableKindMultiplication
+                };
+                XCTAssertTrue([destination isKindOfClass:OperationTableViewController.class]);
+                XCTAssertEqual([[destination valueForKey:@"kind"] integerValue], kinds[item]);
             }
             [delegate collectionView:collection didSelectItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:(section + 1) % 3]];
             XCTAssertEqual(controller.capturedDestination, destination, @"Repeated selection cannot present a second route over an existing destination.");
@@ -204,6 +204,9 @@
     for (NSString *category in @[UIContentSizeCategoryLarge, UIContentSizeCategoryExtraExtraExtraLarge,
                                 UIContentSizeCategoryAccessibilityExtraExtraExtraLarge]) {
         UIViewController *host = [[UIViewController alloc] init];
+        UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 420, 780)];
+        window.rootViewController = host;
+        window.hidden = NO;
         LessonsHomeViewController *controller = [[LessonsHomeViewController alloc] init];
         [host addChildViewController:controller];
         [host setOverrideTraitCollection:[UITraitCollection traitCollectionWithPreferredContentSizeCategory:category]
@@ -215,43 +218,63 @@
         }];
         [controller didMoveToParentViewController:host];
         UICollectionView *collection = [controller valueForKey:@"collectionView"];
-        id<UICollectionViewDelegateFlowLayout> delegate = (id)controller;
         XCTAssertEqual([collection.dataSource numberOfSectionsInCollectionView:collection], 3);
-        NSArray *counts = @[@5, @5, @3];
+        NSArray<Lesson *> *lessons = [[LessonCatalog addSubLessons] arrayByAddingObjectsFromArray:[LessonCatalog gradeTwoMultiplicationLessons]];
+        NSArray *counts = @[@7, @5, @3];
         for (NSNumber *width in @[@320, @375, @768, @1024]) {
             controller.view.frame = CGRectMake(0, 0, width.doubleValue, 720);
             [controller.view layoutIfNeeded];
             for (NSInteger section = 0; section < 3; section++) {
                 XCTAssertEqual([collection.dataSource collectionView:collection numberOfItemsInSection:section], [counts[section] integerValue]);
-                CGSize headerSize = [delegate collectionView:collection layout:collection.collectionViewLayout referenceSizeForHeaderInSection:section];
-                XCTAssertGreaterThan(headerSize.height, 44);
-                UIView *header = [controller valueForKey:@"measuringHeader"];
-                header.frame = CGRectMake(0, 0, headerSize.width, headerSize.height);
-                [header setNeedsLayout];
-                [header layoutIfNeeded];
+                NSIndexPath *first = [NSIndexPath indexPathForItem:0 inSection:section];
+                [collection scrollToItemAtIndexPath:first atScrollPosition:UICollectionViewScrollPositionTop animated:NO];
+                [collection layoutIfNeeded];
+                UICollectionViewLayoutAttributes *attributes = [collection.collectionViewLayout
+                    layoutAttributesForSupplementaryViewOfKind:UICollectionElementKindSectionHeader atIndexPath:first];
+                XCTAssertNotNil(attributes);
+                [collection setContentOffset:CGPointMake(0, CGRectGetMinY(attributes.frame) - collection.adjustedContentInset.top) animated:NO];
+                [collection layoutIfNeeded];
+                UIView *header = [collection supplementaryViewForElementKind:UICollectionElementKindSectionHeader atIndexPath:first];
+                XCTAssertNotNil(header);
+                XCTAssertGreaterThan(header.bounds.size.height, 44);
                 UILabel *heading = [header valueForKey:@"titleLabel"];
                 UILabel *description = [header valueForKey:@"detailLabel"];
                 [self assertLabel:heading fitsView:header];
                 [self assertLabel:description fitsView:header];
                 XCTAssertTrue(heading.accessibilityTraits & UIAccessibilityTraitHeader);
                 UIButton *explore = [header valueForKey:@"exploreButton"];
+                UIButton *multiplication = [header valueForKey:@"multiplicationButton"];
                 XCTAssertEqual(explore.hidden, section != 0);
+                XCTAssertEqual(multiplication.hidden, section != 0);
                 if (!explore.hidden) {
                     CGRect actionFrame = [explore convertRect:explore.bounds toView:header];
                     XCTAssertTrue(CGRectContainsRect(header.bounds, actionFrame));
                     XCTAssertGreaterThanOrEqual(actionFrame.size.height, 60);
                     XCTAssertLessThanOrEqual(explore.titleLabel.intrinsicContentSize.width,
                         actionFrame.size.width - explore.contentEdgeInsets.left - explore.contentEdgeInsets.right);
+                    CGRect multiplicationFrame = [multiplication convertRect:multiplication.bounds toView:header];
+                    XCTAssertTrue(CGRectContainsRect(header.bounds, multiplicationFrame));
+                    XCTAssertGreaterThanOrEqual(multiplicationFrame.size.height, 60);
+                    XCTAssertLessThanOrEqual(CGRectGetMaxY(multiplicationFrame), CGRectGetMinY(actionFrame));
+                    XCTAssertEqualObjects(multiplication.accessibilityIdentifier, @"lessons.grade2.multiplication");
+                    XCTAssertEqualObjects(multiplication.currentTitle, @"二年級乘法");
+                    XCTAssertTrue(multiplication.showsMenuAsPrimaryAction);
+                    [self assertLabel:multiplication.titleLabel fitsView:multiplication];
+                    XCTAssertEqualObjects([multiplication.menu.children valueForKey:@"title"],
+                        (@[@"九九乘法表", @"兩位數 × 一位數", @"兩位數 × 兩位數"]));
+                } else {
+                    XCTAssertNil(multiplication.menu);
                 }
                 for (NSInteger item = 0; item < [counts[section] integerValue]; item++) {
                     NSIndexPath *indexPath = [NSIndexPath indexPathForItem:item inSection:section];
-                    CGSize size = [delegate collectionView:collection layout:collection.collectionViewLayout sizeForItemAtIndexPath:indexPath];
+                    [collection scrollToItemAtIndexPath:indexPath atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];
+                    [collection layoutIfNeeded];
+                    UICollectionViewCell *cell = [collection cellForItemAtIndexPath:indexPath];
+                    XCTAssertNotNil(cell);
+                    CGSize size = cell.bounds.size;
                     XCTAssertGreaterThanOrEqual(size.height, 88);
                     XCTAssertLessThanOrEqual(size.width, MIN(736, width.doubleValue - 32));
-                    UICollectionViewCell *cell = [controller valueForKey:@"measuringCell"];
-                    cell.frame = CGRectMake(0, 0, size.width, size.height);
-                    [cell setNeedsLayout];
-                    [cell layoutIfNeeded];
+                    XCTAssertEqualWithAccuracy(size.width, header.bounds.size.width, 0.5);
                     UILabel *title = [cell valueForKey:@"titleLabel"];
                     UILabel *detail = [cell valueForKey:@"detailLabel"];
                     UILabel *stars = [cell valueForKey:@"starsLabel"];
@@ -262,8 +285,9 @@
                     [self assertLabel:detail fitsView:cell.contentView];
                     XCTAssertLessThanOrEqual(CGRectGetMaxY(title.frame), CGRectGetMinY(detail.frame));
                     if (section == 0) {
-                        Lesson *lesson = [LessonCatalog addSubLessons][item];
+                        Lesson *lesson = lessons[item];
                         XCTAssertEqualObjects(title.text, lesson.title);
+                        if (lesson.usesWrittenMultiplication) XCTAssertTrue([detail.text hasPrefix:@"二年級"]);
                         XCTAssertFalse(stars.hidden);
                         [self assertLabel:stars fitsView:cell.contentView];
                         XCTAssertLessThanOrEqual(CGRectGetMaxY(detail.frame), CGRectGetMinY(stars.frame));
@@ -279,6 +303,7 @@
                 }
             }
         }
+        window.hidden = YES;
     }
     XCTAssertGreaterThan(standardHeight, 0);
     XCTAssertGreaterThan(accessibleHeight, standardHeight, @"Large-text rows must actually grow.");

@@ -1,14 +1,14 @@
-#import <UIKit/UIKit.h>
+#import "TeachingViewController.h"
 @class ArithmeticProblem;
+@class ArithmeticTeachingSequence;
 @class WordProblem;
 
 NS_ASSUME_NONNULL_BEGIN
 /// A learner-controlled walkthrough. Prediction is optional and never scored;
 /// every transformation can be inspected, replayed or stepped back.
-@interface VerticalTeachingViewController : UIViewController
-/// Optional return action when opened inside another help sheet.
-@property (nonatomic, copy, nullable) void (^returnToQuestion)(void);
-+ (BOOL)supportsProblem:(ArithmeticProblem *)problem wordProblem:(nullable WordProblem *)wordProblem;
-- (instancetype)initWithProblem:(ArithmeticProblem *)problem wordProblem:(nullable WordProblem *)wordProblem;
+@interface VerticalTeachingViewController : TeachingViewController
++ (nullable ArithmeticTeachingSequence *)sequenceForSupportedProblem:(ArithmeticProblem *)problem wordProblem:(nullable WordProblem *)wordProblem;
+- (instancetype)initWithSequence:(ArithmeticTeachingSequence *)sequence wordProblem:(nullable WordProblem *)wordProblem;
+- (nullable instancetype)initWithProblem:(ArithmeticProblem *)problem wordProblem:(nullable WordProblem *)wordProblem;
 @end
 NS_ASSUME_NONNULL_END

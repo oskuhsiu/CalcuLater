@@ -19,15 +19,17 @@
     return [[WordProblem alloc] initWithStory:@"依照題目的規則分糖果。" templateID:@"fixture" grade:3
         number1:a number2:b operator:overrides[@"operator"] ?: operation answer:answer
         unit:overrides[@"unit"] ?: context.answerUnit ?: @"顆"
-        missingAddend:[overrides[@"missingAddend"] boolValue]
-        missingSubtrahend:[overrides[@"missingSubtrahend"] boolValue]
-        missingMinuend:[overrides[@"missingMinuend"] boolValue] remainder:remainder
-        number3:[overrides[@"number3"] integerValue] operator2:overrides[@"operator2"]
-        intermediate:[overrides[@"intermediate"] integerValue]
-        isFractionAnswer:[overrides[@"isFractionAnswer"] boolValue]
-        answerNumerator:[overrides[@"answerNumerator"] integerValue]
-        answerDenominator:[overrides[@"answerDenominator"] integerValue]
-        groupingContext:context strategyText:@"每一步都遵守同一個規則。"];
+        details:(WordProblemDetails){
+            .missingAddend = [overrides[@"missingAddend"] boolValue],
+            .missingSubtrahend = [overrides[@"missingSubtrahend"] boolValue],
+            .missingMinuend = [overrides[@"missingMinuend"] boolValue], .remainder = remainder,
+            .number3 = [overrides[@"number3"] integerValue], .operator2 = overrides[@"operator2"],
+            .intermediate = [overrides[@"intermediate"] integerValue],
+            .isFractionAnswer = [overrides[@"isFractionAnswer"] boolValue],
+            .answerNumerator = [overrides[@"answerNumerator"] integerValue],
+            .answerDenominator = [overrides[@"answerDenominator"] integerValue], .groupingContext = context,
+            .strategyText = @"每一步都遵守同一個規則。"
+        }];
 }
 
 - (GroupingTeachingSequence *)division:(NSInteger)a by:(NSInteger)b meaning:(GroupingStoryMeaning)meaning {

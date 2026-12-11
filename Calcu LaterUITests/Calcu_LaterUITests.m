@@ -114,10 +114,53 @@
     if ([pause waitForExistenceWithTimeout:2]) [pause tap];
 }
 
+- (void)testGradeTwoMultiplicationShortcutOpensAllThreeRoutesWithoutScrolling {
+    [self tapHomeCard:@"home.lessons"];
+    XCUIElement *catalog = self.app.collectionViews[@"lessons.catalog"];
+    XCUIElement *shortcut = catalog.buttons[@"lessons.grade2.multiplication"];
+    XCTAssertTrue([shortcut waitForExistenceWithTimeout:5]);
+    XCTAssertTrue(CGRectContainsRect(CGRectIntersection(catalog.frame, self.app.windows.firstMatch.frame), shortcut.frame));
+    XCTAssertEqualObjects(shortcut.label, @"二年級乘法");
+    [self capture:@"grade2-multiplication-shortcut"];
+
+    NSArray<NSString *> *titles = @[@"九九乘法表", @"兩位數 × 一位數", @"兩位數 × 兩位數"];
+    for (NSUInteger index = 0; index < titles.count; index++) {
+        XCTAssertTrue(shortcut.hittable);
+        [shortcut tap];
+        if (index == 0) {
+            for (NSString *title in titles) XCTAssertTrue(self.app.buttons[title].hittable);
+            [self capture:@"grade2-multiplication-menu"];
+        }
+        [self.app.buttons[titles[index]] tap];
+        if (index == 0) {
+            XCUIElement *table = self.app.tables.firstMatch;
+            XCTAssertTrue([table waitForExistenceWithTimeout:5]);
+            NSPredicate *opening = [NSPredicate predicateWithFormat:@"label BEGINSWITH %@", @"1 乘 1 等於 1"];
+            XCTAssertTrue([table.cells matchingPredicate:opening].firstMatch.hittable);
+            [self capture:@"grade2-multiplication-table"];
+            [self.app.buttons[@"關閉"] tap];
+        } else {
+            XCUIElement *start = self.app.buttons[@"multiplication.example.start"];
+            XCTAssertTrue([start waitForExistenceWithTimeout:5]);
+            XCTAssertTrue(start.hittable);
+            [self capture:[NSString stringWithFormat:@"grade2-multiplication-course-%lu", (unsigned long)index]];
+            [start tap];
+            XCUIElement *question = self.app.staticTexts[@"lesson.problem"];
+            XCTAssertTrue([question waitForExistenceWithTimeout:5]);
+            NSString *format = index == 1 ? @"[1-9][0-9] × [1-9] = \\?" : @"[1-9][0-9] × [1-9][0-9] = \\?";
+            NSPredicate *matchesCourse = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", format];
+            XCTAssertTrue([matchesCourse evaluateWithObject:question.label]);
+            [self leavePractice:@"lesson.close"];
+        }
+        XCTAssertTrue([shortcut waitForExistenceWithTimeout:5]);
+        XCTAssertTrue(shortcut.hittable);
+    }
+}
+
 - (void)relaunchScenario:(NSString *)scenario {
     [self.app terminate];
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-CalcuLaterScenario", scenario,
-        @"-drillTier", [scenario isEqualToString:@"borrow"] ? @"3" : @"2"]];
+        @"-answerMode", @"0", @"-drillTier", [scenario isEqualToString:@"borrow"] ? @"3" : @"2"]];
     [self.app launch];
     XCTAssertTrue([self.app.buttons[@"home.settings"] waitForExistenceWithTimeout:10]);
 }
@@ -175,7 +218,7 @@
     [self.app.buttons[@"navigation.home"] tap];
     [self.app terminate];
     self.app.launchArguments = @[@"-AppleLanguages", @"(zh-Hant)", @"-AppleLocale", @"zh_TW",
-        @"-soundEffectsEnabled", @"NO", @"-drillTier", @"3", @"-CalcuLaterScenario", @"borrow"];
+        @"-soundEffectsEnabled", @"NO", @"-answerMode", @"0", @"-drillTier", @"3", @"-CalcuLaterScenario", @"borrow"];
     [self.app launch];
     [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
     [self tapHomeCard:@"home.practice"];
@@ -204,6 +247,9 @@
 }
 
 - (void)testDrillWrongHintCorrectAndExit {
+    [self.app terminate];
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-answerMode", @"0", @"-unlimitedPractice", @"YES"]];
+    [self.app launch];
     [self tapHomeCard:@"home.practice"];
     XCUIElement *question = self.app.staticTexts[@"practice.problem"];
     XCTAssertTrue([question waitForExistenceWithTimeout:5]);
@@ -243,7 +289,11 @@
         evaluatedWithObject:self.app.staticTexts[@"practice.streak"] handler:nil];
     [self waitForExpectations:@[updated] timeout:5];
     [self capture:@"09-practice-correct"];
-    [self leavePractice:@"practice.close"];
+    [self.app.buttons[@"practice.close"] tap];
+    XCTAssertTrue([self.app.scrollViews[@"session.summary"] waitForExistenceWithTimeout:5]);
+    XCTAssertTrue([self.app.staticTexts[@"session.results"].label containsString:@"一起學會  1 題"]);
+    [self capture:@"09-practice-summary"];
+    [self.app.buttons[@"先休息，回去看看"] tap];
     XCTAssertTrue([self.app.buttons[@"home.settings"] waitForExistenceWithTimeout:5]);
 }
 
@@ -674,10 +724,10 @@
 
 // Actual-question ten-frame acceptance flows. Fixtures are launch-only and
 // restricted to the matching lesson kind in PracticeViewController.
-- (XCUIElement *)revealTenFrameLesson:(NSString *)lessonID title:(NSString *)title in:(XCUIElement *)collection {
+- (XCUIElement *)revealCatalogLesson:(NSString *)lessonID title:(NSString *)title in:(XCUIElement *)collection {
     NSString *identifier = [@"lessons.lesson." stringByAppendingString:lessonID];
     NSString *titleIdentifier = [identifier stringByAppendingString:@".title"];
-    NSArray<NSString *> *lessonOrder = @[@"L1", @"L2", @"L3", @"L4", @"L5"];
+    NSArray<NSString *> *lessonOrder = @[@"L1", @"L2", @"L3", @"L4", @"L5", @"M21", @"M22"];
     NSUInteger targetIndex = [lessonOrder indexOfObject:lessonID];
     XCTAssertNotEqual(targetIndex, NSNotFound);
     // Keep the original five-gesture budget. A full swipe can carry L4 from
@@ -758,12 +808,98 @@
     XCTAssertEqualObjects(label.label, title);
     return lesson;
 }
+- (void)testWrittenMultiplicationExamplesPracticeHelpAndReturn {
+    [self tapHomeCard:@"home.lessons"];
+    XCUIElement *catalog = self.app.collectionViews[@"lessons.catalog"];
+    XCTAssertTrue([catalog waitForExistenceWithTimeout:5]);
+
+    NSArray<NSString *> *lessonIDs = @[@"M21", @"M22"];
+    NSArray<NSString *> *titles = @[@"兩位數 × 一位數", @"兩位數 × 兩位數"];
+    for (NSUInteger index = 0; index < lessonIDs.count; index++) {
+        NSString *lessonID = lessonIDs[index];
+        BOOL twoDigitMultiplier = index == 1;
+        [[self revealCatalogLesson:lessonID title:titles[index] in:catalog] tap];
+        XCUIElement *start = self.app.buttons[@"multiplication.example.start"];
+        XCTAssertTrue([start waitForExistenceWithTimeout:5]);
+        XCTAssertTrue(start.hittable);
+        [self capture:[NSString stringWithFormat:@"multiplication-%@-example", lessonID]];
+
+        XCUIElement *steps = self.app.staticTexts[@"explanation.steps"];
+        if (!steps.hittable) [self.app.scrollViews[@"explanation.content"] swipeUp];
+        XCTAssertTrue(steps.hittable);
+        NSString *text = steps.label;
+        if (twoDigitMultiplier) {
+            XCTAssertTrue([text containsString:@"24 × 3 = 72"]);
+            XCTAssertTrue([text containsString:@"24 × 10 = 240"]);
+            XCTAssertTrue([text containsString:@"從十位寫起，個位補 0"]);
+            XCTAssertTrue([text containsString:@"得到 312"]);
+        } else {
+            XCTAssertTrue([text containsString:@"4 × 3 = 12"]);
+            XCTAssertTrue([text containsString:@"2 個十乘 3"]);
+            XCTAssertTrue([text containsString:@"答案是 72"]);
+        }
+        [start tap];
+
+        XCUIElement *question = self.app.staticTexts[@"lesson.problem"];
+        XCTAssertTrue([question waitForExistenceWithTimeout:5]);
+        NSString *equation = question.label;
+        NSString *format = twoDigitMultiplier ? @"[1-9][0-9] × [1-9][0-9] = \\?" : @"[1-9][0-9] × [1-9] = \\?";
+        NSPredicate *matchesCourse = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", format];
+        XCTAssertTrue([matchesCourse evaluateWithObject:equation], @"%@ must use its taught factor lengths: %@", lessonID, equation);
+        NSInteger product = [self answerForEquation:equation];
+        NSArray<NSString *> *terms = [equation componentsSeparatedByString:@" "];
+        NSInteger first = terms[0].integerValue, second = terms[2].integerValue, mistake;
+        if (twoDigitMultiplier) {
+            mistake = first * (second / 10 + second % 10);
+        } else {
+            NSInteger carry = first % 10 * second / 10;
+            mistake = carry ? product - 10 * carry : (first / 10 + first % 10) * second;
+        }
+        XCUIElement *mistakenAnswer = [self.app.buttons matchingPredicate:[NSPredicate predicateWithFormat:
+            @"identifier BEGINSWITH %@ AND label ENDSWITH %@", @"answer.", [NSString stringWithFormat:@"，%ld", (long)mistake]]].firstMatch;
+        XCTAssertTrue(mistakenAnswer.hittable);
+        [self capture:[NSString stringWithFormat:@"multiplication-%@-practice", lessonID]];
+        [self.app.buttons[@"看怎麼算"] tap];
+        XCUIElement *back = self.app.buttons[@"explanation.close"];
+        XCTAssertTrue([back waitForExistenceWithTimeout:5]);
+        if (!steps.hittable) [self.app.scrollViews[@"explanation.content"] swipeUp];
+        XCTAssertTrue(steps.hittable);
+        NSString *result = [NSString stringWithFormat:@"%@ %ld。", twoDigitMultiplier ? @"得到" : @"答案是", (long)product];
+        XCTAssertTrue([steps.label containsString:result]);
+        [self capture:[NSString stringWithFormat:@"multiplication-%@-help", lessonID]];
+        [back tap];
+        [self assertLessonReturnedToUnansweredQuestion:equation];
+
+        [mistakenAnswer tap];
+        NSString *hint = twoDigitMultiplier ? @"十位那一列" : (first % 10 * second >= 10 ? @"個位算出的進位" : @"十位是幾個十");
+        XCUIElement *feedback = self.app.staticTexts[@"session.feedback"];
+        XCTAssertTrue([feedback.label containsString:hint]);
+        XCTAssertEqualObjects(question.label, equation);
+        [self capture:[NSString stringWithFormat:@"multiplication-%@-mistake-hint", lessonID]];
+        XCUIElement *answer = [self.app.buttons matchingPredicate:[NSPredicate predicateWithFormat:
+            @"identifier BEGINSWITH %@ AND label ENDSWITH %@", @"answer.", [NSString stringWithFormat:@"，%ld", (long)product]]].firstMatch;
+        XCTAssertTrue(answer.hittable);
+        XCTestExpectation *ready = [self expectationForPredicate:[NSPredicate predicateWithFormat:@"enabled == YES"]
+            evaluatedWithObject:answer handler:nil];
+        [self waitForExpectations:@[ready] timeout:2];
+        [answer tap];
+        XCUIElement *next = self.app.buttons[@"session.next"];
+        XCTAssertTrue([next waitForExistenceWithTimeout:5]);
+        [next tap];
+        XCTAssertTrue([matchesCourse evaluateWithObject:question.label]);
+        XCTAssertNotEqualObjects(question.label, equation);
+        [self leavePractice:@"lesson.close"];
+        XCTAssertTrue([catalog waitForExistenceWithTimeout:5]);
+    }
+    [self.app.buttons[@"navigation.home"] tap];
+    XCTAssertTrue([self.app.buttons[@"home.settings"] waitForExistenceWithTimeout:5]);
+}
 - (NSString *)openTenFrameLesson:(NSString *)lessonID title:(NSString *)title scenario:(NSString *)scenario {
     [self relaunchScenario:scenario];
     [self tapHomeCard:@"home.lessons"];
     XCUIElement *collection = self.app.collectionViews[@"lessons.catalog"];
     XCTAssertTrue([collection waitForExistenceWithTimeout:5]);
-    XCUIElement *lesson = [self revealTenFrameLesson:lessonID title:title in:collection];
+    XCUIElement *lesson = [self revealCatalogLesson:lessonID title:title in:collection];
     [lesson tap];
     XCTAssertTrue([self.app.buttons[@"lessonIntro.start"] waitForExistenceWithTimeout:5]);
     [self.app.buttons[@"lessonIntro.start"] tap];
@@ -912,7 +1048,7 @@
     }
 }
 
-- (void)assertTenFrameReturnedToUnansweredQuestion:(NSString *)question {
+- (void)assertLessonReturnedToUnansweredQuestion:(NSString *)question {
     XCUIElement *label = self.app.staticTexts[@"lesson.problem"];
     XCTAssertTrue([label waitForExistenceWithTimeout:5]);
     XCTAssertEqualObjects(label.label, question);
@@ -1139,6 +1275,12 @@
     XCTAssertFalse(CGRectIsNull(available) || CGRectIsEmpty(available));
     BOOL insufficientLandscapeCapacity = MAX(requiredAction.size.width - available.size.width,
         requiredAction.size.height - available.size.height) > 0.5;
+    if (!insufficientLandscapeCapacity) {
+        XCTAssertTrue(CGRectContainsRect(CGRectInset(available, -0.5, -0.5), requiredAction),
+            @"Immediately after rotation, the selected scene %@ fits and must be visible in %@ without Replay.",
+            NSStringFromCGRect(requiredAction), NSStringFromCGRect(available));
+        [self assertTenFrameExplanationIsVisibleWhenItFits];
+    }
     XCTAttachment *capacity = [XCTAttachment attachmentWithString:[NSString stringWithFormat:
         @"Settled playback before Replay: %@\nRequired action: %@\nUnobstructed scroll: %@\n"
          "Physical window: %@\nMinimum top of all five footer controls: %.3f\nAvailable: %@\nInsufficient dimensions: %d",
@@ -1202,7 +1344,7 @@
     XCTAssertTrue(CGRectEqualToRect(self.app.staticTexts[@"lessonIntro.narration"].frame, beforeInlineRead));
     XCTAssertEqualObjects(self.app.staticTexts[@"lessonIntro.equation"].label, @"2 + 9 = 11");
     [self.app.buttons[@"lessonIntro.next"] tap];
-    [self assertTenFrameReturnedToUnansweredQuestion:question];
+    [self assertLessonReturnedToUnansweredQuestion:question];
 }
 - (void)testBreakTenCurrentEightOnesSurviveReplayBackgroundAndReturn {
     NSString *question = [self openTenFrameLesson:@"L5" title:@"破十法（退位減）" scenario:@"break-ten-nine"];
@@ -1243,7 +1385,7 @@
     XCTAssertEqualObjects(self.app.staticTexts[@"lessonIntro.equation"].label, @"18 − 9 = 9");
     XCTAssertTrue([self.app.staticTexts[@"lessonIntro.narration"].label containsString:@"1 + 8 = 9"]);
     [self.app.buttons[@"lessonIntro.start"] tap];
-    [self assertTenFrameReturnedToUnansweredQuestion:question];
+    [self assertLessonReturnedToUnansweredQuestion:question];
 }
 - (void)testTenFrameVerticalComparisonAndSwipeReturnToTheOriginalQuestion {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-CalcuLaterHelpPresentationDiagnostics"];
@@ -1290,7 +1432,7 @@
     XCTAssertTrue([self.app.buttons[@"teaching.next"] waitForExistenceWithTimeout:5]);
     XCUIElement *vertical = [self.app descendantsMatchingType:XCUIElementTypeAny][@"teaching.screen"];
     [vertical.buttons[@"explanation.close"] tap];
-    [self assertTenFrameReturnedToUnansweredQuestion:question];
+    [self assertLessonReturnedToUnansweredQuestion:question];
     [self.app.buttons[@"看怎麼算"] tap];
     XCTAssertTrue([self.app.buttons[@"lessonIntro.next"] waitForExistenceWithTimeout:5]);
     XCTAssertEqualObjects(self.app.staticTexts[@"lessonIntro.equation"].label, question);
@@ -1302,7 +1444,7 @@
     XCTestExpectation *returned = [self expectationForPredicate:dismissed
         evaluatedWithObject:self.app.buttons[@"answer.0"] handler:nil];
     [self waitForExpectations:@[returned] timeout:5];
-    [self assertTenFrameReturnedToUnansweredQuestion:question];
+    [self assertLessonReturnedToUnansweredQuestion:question];
 }
 
 @end

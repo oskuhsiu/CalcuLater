@@ -11,18 +11,9 @@
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)connectionOptions {
     if (![scene isKindOfClass:[UIWindowScene class]]) return;
-    UIWindowScene *windowScene = (UIWindowScene *)scene;
-    if (!self.window) {
-        self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
-    }
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[MainMenuViewController alloc] init];
     [self.window makeKeyAndVisible];
 }
-
-- (void)sceneDidDisconnect:(UIScene *)scene {}
-- (void)sceneDidBecomeActive:(UIScene *)scene {}
-- (void)sceneWillResignActive:(UIScene *)scene {}
-- (void)sceneWillEnterForeground:(UIScene *)scene {}
-- (void)sceneDidEnterBackground:(UIScene *)scene {}
 
 @end

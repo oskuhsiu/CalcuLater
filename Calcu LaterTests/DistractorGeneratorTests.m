@@ -59,4 +59,20 @@
     }
 }
 
+- (void)testWrittenMultiplicationChoicesIncludeTheRelevantPlaceValueMistake {
+    const NSInteger examples[][3] = {{47, 8, 326}, {42, 3, 18}, {34, 12, 102}, {34, 20, 68}};
+    for (NSUInteger index = 0; index < sizeof(examples) / sizeof(*examples); index++) {
+        NSInteger first = examples[index][0], second = examples[index][1], expectedError = examples[index][2];
+        ArithmeticProblem *problem = [[ArithmeticProblem alloc] initWithNumber1:first number2:second
+            operation:ArithmeticOperationMultiply];
+        problem.auxiliaryDistractor = [DistractorGenerator writtenMultiplicationErrorForProblem:problem];
+        XCTAssertEqual(problem.auxiliaryDistractor, expectedError);
+        NSArray<NSNumber *> *choices = [DistractorGenerator choicesForProblem:problem];
+        XCTAssertEqual(choices.count, 4u);
+        XCTAssertEqual([NSSet setWithArray:choices].count, 4u);
+        XCTAssertTrue([choices containsObject:@(problem.answer)]);
+        XCTAssertTrue([choices containsObject:@(expectedError)]);
+    }
+}
+
 @end

@@ -5,8 +5,22 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef struct {
+    BOOL missingAddend;
+    BOOL missingSubtrahend;
+    BOOL missingMinuend;
+    NSInteger remainder;
+    NSInteger number3;
+    NSInteger intermediate;
+    BOOL isFractionAnswer;
+    NSInteger answerNumerator;
+    NSInteger answerDenominator;
+    NSString * _Nullable operator2;
+    GroupingStoryContext * _Nullable groupingContext;
+    NSString * _Nullable strategyText;
+} WordProblemDetails;
+
 /// 一道生成好的應用題：題目文字 + 對應的算式 / 答案。
-/// 算式部分可橋接到既有 hint / MCQ 系統（DistractorGenerator、AnimatedHintView 等）。
 @interface WordProblem : NSObject
 
 @property (nonatomic, copy, readonly) NSString *storyText;       // 完整題目文字（含問句）
@@ -18,14 +32,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) NSInteger answer;
 @property (nonatomic, copy, readonly) NSString *unit;            // 答案單位（顆 / 個 / 元 / 人…），UI 顯示用
 
-/// Reviewed producer metadata only. Legacy/custom initializers leave these nil.
 @property (nonatomic, copy, readonly, nullable) GroupingStoryContext *groupingContext;
 /// Rendered from a catalog strategy pattern using only the given operands, not the answer.
 @property (nonatomic, copy, readonly, nullable) NSString *strategyText;
 
 /// 「未知數在前」(missing addend) 題型：等式渲染為「? + number2 = number1」，
-/// 內部仍以 number1 − number2 = answer 計算，因此 DistractorGenerator / AnimatedHintView
-/// 不需特殊處理（hint 會以「想想 number1 − number2」演示找出缺漏的加數）。
 @property (nonatomic, assign, readonly) BOOL missingAddend;
 
 /// 「未知數在中」(missing subtrahend) 題型：等式渲染為「number1 − ? = number2」，
@@ -57,56 +68,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) NSInteger answerNumerator;
 @property (nonatomic, assign, readonly) NSInteger answerDenominator;
 
-- (instancetype)initWithStory:(NSString *)storyText
-                   templateID:(NSString *)templateID
-                        grade:(NSInteger)grade
-                      number1:(NSInteger)number1
-                      number2:(NSInteger)number2
-                     operator:(NSString *)operatorSymbol
-                       answer:(NSInteger)answer
-                         unit:(NSString *)unit
-                missingAddend:(BOOL)missingAddend
-            missingSubtrahend:(BOOL)missingSubtrahend
-               missingMinuend:(BOOL)missingMinuend
-                    remainder:(NSInteger)remainder
-                      number3:(NSInteger)number3
-                    operator2:(nullable NSString *)operator2
-                 intermediate:(NSInteger)intermediate
-             isFractionAnswer:(BOOL)isFractionAnswer
-              answerNumerator:(NSInteger)answerNumerator
-            answerDenominator:(NSInteger)answerDenominator;
-
-/// Explicit teaching metadata; the original full initializer remains source-compatible.
-- (instancetype)initWithStory:(NSString *)storyText
-                   templateID:(NSString *)templateID
-                        grade:(NSInteger)grade
-                      number1:(NSInteger)number1
-                      number2:(NSInteger)number2
-                     operator:(NSString *)operatorSymbol
-                       answer:(NSInteger)answer
-                         unit:(NSString *)unit
-                missingAddend:(BOOL)missingAddend
-            missingSubtrahend:(BOOL)missingSubtrahend
-               missingMinuend:(BOOL)missingMinuend
-                    remainder:(NSInteger)remainder
-                      number3:(NSInteger)number3
-                    operator2:(nullable NSString *)operator2
-                 intermediate:(NSInteger)intermediate
-             isFractionAnswer:(BOOL)isFractionAnswer
-              answerNumerator:(NSInteger)answerNumerator
-            answerDenominator:(NSInteger)answerDenominator
-              groupingContext:(nullable GroupingStoryContext *)groupingContext
-                 strategyText:(nullable NSString *)strategyText;
-
-/// 舊版 init：不帶 missingAddend / remainder，等同於 missingAddend=NO、remainder=0。
-- (instancetype)initWithStory:(NSString *)storyText
-                   templateID:(NSString *)templateID
-                        grade:(NSInteger)grade
-                      number1:(NSInteger)number1
-                      number2:(NSInteger)number2
-                     operator:(NSString *)operatorSymbol
-                       answer:(NSInteger)answer
-                         unit:(NSString *)unit;
+- (instancetype)initWithStory:(NSString *)storyText templateID:(NSString *)templateID grade:(NSInteger)grade
+                      number1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol
+                       answer:(NSInteger)answer unit:(NSString *)unit;
+- (instancetype)initWithStory:(NSString *)storyText templateID:(NSString *)templateID grade:(NSInteger)grade
+                      number1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol
+                       answer:(NSInteger)answer unit:(NSString *)unit details:(WordProblemDetails)details;
+- (instancetype)initWithProblem:(WordProblem *)problem;
 
 /// A strategy only: never reveals the computed answer, quotient, remainder or intermediate result.
 - (NSString *)strategyHintText;

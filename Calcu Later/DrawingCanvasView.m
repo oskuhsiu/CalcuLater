@@ -1,86 +1,108 @@
 #import "DrawingCanvasView.h"
-#import "ArithmeticProblem.h"
-#import "WordProblem.h"
 #import "HandwritingGuide.h"
 #import "ChildUIKit.h"
+#import "TeachingBoardDrawing.h"
 
 static NSString *const CLGuideCompletionPrompt = @"引導完成，算好再對照。";
+
+static BOOL ClipStrokeAxis(CGFloat start, CGFloat delta, CGFloat minimum, CGFloat maximum, CGFloat *entry, CGFloat *exit) {
+    if (!delta) return start >= minimum && start <= maximum;
+    CGFloat first = (minimum - start) / delta, second = (maximum - start) / delta;
+    *entry = MAX(*entry, MIN(first, second));
+    *exit = MIN(*exit, MAX(first, second));
+    return *entry < *exit;
+}
+
+static BOOL StrokePassesRect(CGPoint start, CGPoint end, CGRect rect) {
+    CGFloat entry = 0, exit = 1;
+    return ClipStrokeAxis(start.x, end.x - start.x, CGRectGetMinX(rect), CGRectGetMaxX(rect), &entry, &exit)
+        && ClipStrokeAxis(start.y, end.y - start.y, CGRectGetMinY(rect), CGRectGetMaxY(rect), &entry, &exit);
+}
 
 static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     if (CGRectContainsPoint(rect, end)) return YES;
     CGRect bounds = CGRectStandardize(CGRectMake(start.x, start.y, end.x - start.x, end.y - start.y));
     if (CGPointEqualToPoint(start, end) || !CGRectIntersectsRect(bounds, rect)) return NO;
 
-    UIBezierPath *segment = [UIBezierPath bezierPath];
-    [segment moveToPoint:start];
-    [segment addLineToPoint:end];
-    CGPathRef inside = CGPathCreateCopyOfLineByIntersectingPath(segment.CGPath, [UIBezierPath bezierPathWithRect:rect].CGPath, false);
+    const CGFloat edgeTolerance = 0.01;
+    if (StrokePassesRect(start, end, CGRectInset(rect, edgeTolerance, edgeTolerance))) return YES;
+    if (!StrokePassesRect(start, end, CGRectInset(rect, -edgeTolerance, -edgeTolerance))) return NO;
+    CGMutablePathRef segment = CGPathCreateMutable();
+    CGPathMoveToPoint(segment, NULL, start.x, start.y);
+    CGPathAddLineToPoint(segment, NULL, end.x, end.y);
+    CGPathRef target = CGPathCreateWithRect(rect, NULL);
+    CGPathRef inside = CGPathCreateCopyOfLineByIntersectingPath(segment, target, false);
     BOOL hits = !CGPathIsEmpty(inside);
     CGPathRelease(inside);
+    CGPathRelease(target);
+    CGPathRelease(segment);
     return hits;
 }
 
-/// Once committed, a stroke is immutable. Clear history can retain it without copying paths.
 @interface CLCanvasStroke : NSObject
-@property (nonatomic, strong) UIBezierPath *path;
-@property (nonatomic, assign) CGPoint firstPoint;
-@property (nonatomic, assign) CGPoint lastPoint;
-@property (nonatomic, assign) BOOL hasLine;
+@property (nonatomic, readonly) CGPoint lastPoint;
+@property (nonatomic, strong, readonly) CAShapeLayer *layer;
 - (instancetype)initWithPoint:(CGPoint)point;
 - (void)appendPoint:(CGPoint)point;
-- (void)draw;
+- (void)updateLayer;
 @end
 
-@implementation CLCanvasStroke
+@implementation CLCanvasStroke {
+    UIBezierPath *_path;
+    CGRect _inkBounds;
+    BOOL _hasLine, _needsLayerUpdate;
+}
 - (instancetype)initWithPoint:(CGPoint)point {
-    self = [super init];
-    if (self) {
-        _firstPoint = point;
-        _lastPoint = point;
-        _path = [UIBezierPath bezierPath];
-        _path.lineWidth = 3.0;
-        _path.lineCapStyle = kCGLineCapRound;
-        _path.lineJoinStyle = kCGLineJoinRound;
-        [_path moveToPoint:point];
-    }
+    if (!(self = [super init])) return nil;
+    _lastPoint = point;
+    _inkBounds = (CGRect){point, CGSizeZero};
+    _path = [UIBezierPath bezierPath];
+    [_path moveToPoint:point];
+    _layer = [CAShapeLayer layer];
+    _layer.anchorPoint = CGPointZero;
+    _layer.lineWidth = 3.0;
+    _layer.lineCap = kCALineCapRound;
+    _layer.lineJoin = kCALineJoinRound;
+    _needsLayerUpdate = YES;
     return self;
 }
 
 - (void)appendPoint:(CGPoint)point {
-    if (CGPointEqualToPoint(point, self.lastPoint)) return;
-    [self.path addLineToPoint:point];
-    self.lastPoint = point;
-    self.hasLine = YES;
+    if (CGPointEqualToPoint(point, _lastPoint)) return;
+    [_path addLineToPoint:point];
+    _inkBounds = CGRectUnion(_inkBounds, (CGRect){point, CGSizeZero});
+    _lastPoint = point;
+    _hasLine = _needsLayerUpdate = YES;
 }
 
-- (void)draw {
-    if (self.hasLine) {
-        [self.path stroke];
-    } else {
-        // A move-only path has no ink. A tap is an intentional, round pencil dot.
-        CGFloat radius = self.path.lineWidth * 0.5;
-        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(self.firstPoint.x - radius,
-                                                        self.firstPoint.y - radius,
-                                                        radius * 2, radius * 2)] fill];
-    }
+- (void)updateLayer {
+    if (!_needsLayerUpdate) return;
+    _needsLayerUpdate = NO;
+    CGFloat radius = _layer.lineWidth / 2;
+    UIBezierPath *ink = _hasLine ? _path : [UIBezierPath bezierPathWithOvalInRect:
+        CGRectMake(_lastPoint.x - radius, _lastPoint.y - radius, radius * 2, radius * 2)];
+    CGRect bounds = CGRectInset(_hasLine ? _inkBounds : ink.bounds, -radius - 1, -radius - 1);
+    CGColorRef color = UIColor.systemBlueColor.CGColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _layer.bounds = bounds;
+    _layer.position = bounds.origin;
+    _layer.fillColor = _hasLine ? nil : color;
+    _layer.strokeColor = _hasLine ? color : nil;
+    _layer.path = ink.CGPath;
+    [CATransaction commit];
 }
-@end
-
-@interface CLCanvasUndoAction : NSObject
-@property (nonatomic, assign) BOOL restoresClear;
-@property (nonatomic, copy) NSArray<CLCanvasStroke *> *strokes;
-@end
-@implementation CLCanvasUndoAction
 @end
 
 @interface DrawingCanvasView ()
-@property (nonatomic, strong) NSMutableArray<CLCanvasStroke *> *strokes;
-@property (nonatomic, strong) NSMutableArray<CLCanvasUndoAction *> *undoHistory;
+@property (nonatomic, strong) NSMutableArray<CAShapeLayer *> *strokes;
+@property (nonatomic, strong) NSMutableArray<NSMutableArray<CAShapeLayer *> *> *clearedStrokes;
 @property (nonatomic, strong, nullable) UITouch *activeTouch;
 @property (nonatomic, strong, nullable) CLCanvasStroke *activeStroke;
 @property (nonatomic, strong) HandwritingGuide *guide;
 @property (nonatomic) NSUInteger canonicalGuideIndex;
 @property (nonatomic, copy) NSIndexSet *visibleGuideIndexes;
+@property (nonatomic, copy, readwrite) NSArray<NSString *> *guidePromptsForLayout;
 @property (nonatomic, readwrite) BOOL guideCompleted;
 @property (nonatomic) BOOL strokeCanAdvanceGuide;
 @property (nonatomic, strong, nullable) NSTimer *guideAdvanceTimer;
@@ -90,21 +112,10 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 @implementation DrawingCanvasView
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) [self commonInit];
-    return self;
-}
-
-- (instancetype)initWithCoder:(NSCoder *)coder {
-    self = [super initWithCoder:coder];
-    if (self) [self commonInit];
-    return self;
-}
-
-- (void)commonInit {
+    if (!(self = [super initWithFrame:frame])) return nil;
     self.backgroundColor = UIColor.clearColor;
     self.strokes = [NSMutableArray array];
-    self.undoHistory = [NSMutableArray array];
+    self.clearedStrokes = [NSMutableArray array];
     self.triggeredGuideTargets = [NSMutableSet set];
     self.guideOptions = HandwritingGuideOptionAll;
     self.multipleTouchEnabled = NO;
@@ -117,6 +128,7 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     self.accessibilityHint = @"可以畫圖或寫字幫助思考。這裡不會辨識或檢查答案。可用動作選單清除或復原。";
     self.accessibilityTraits = UIAccessibilityTraitAllowsDirectInteraction;
     [self updateAccessibilityState];
+    return self;
 }
 
 - (NSUInteger)strokeCount {
@@ -124,7 +136,7 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 }
 
 - (BOOL)canUndo {
-    return self.activeStroke != nil || self.undoHistory.count > 0;
+    return self.strokeCount > 0 || self.clearedStrokes.count > 0;
 }
 
 - (BOOL)hasActiveStroke { return self.activeStroke != nil; }
@@ -142,83 +154,64 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 }
 - (NSString *)guidePrompt {
     if (self.guideCompleted && self.guideOptions != 0) return CLGuideCompletionPrompt;
-    return self.currentGuideStep ? self.currentGuideStep.prompt : @"";
+    return self.currentGuideStep.prompt ?: @"";
 }
-- (NSArray<NSString *> *)guidePromptsForLayout {
-    if (self.guideOptions == 0) return @[];
-    NSMutableArray<NSString *> *prompts = [NSMutableArray arrayWithCapacity:self.guideStepCount];
-    [self.visibleGuideIndexes enumerateIndexesUsingBlock:^(NSUInteger index, BOOL *stop) {
-        [prompts addObject:self.guide.steps[index].prompt];
-    }];
-    [prompts addObject:CLGuideCompletionPrompt];
-    return [prompts copy];
-}
-- (NSString *)guideStepID { return self.currentGuideStep ? self.currentGuideStep.identifier : @""; }
-- (HandwritingGuideOptions)currentGuideOption { return self.currentGuideStep ? self.currentGuideStep.option : 0; }
+- (NSString *)guideStepID { return self.currentGuideStep.identifier ?: @""; }
 - (CGRect)guideFocusRect { return self.currentGuideStep ? self.currentGuideStep.targetRect : CGRectZero; }
 - (CGSize)paperSize { return self.guide ? self.guide.paperSize : self.bounds.size; }
 - (void)updateVisibleGuideIndexes {
     NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
-    [self.guide.steps enumerateObjectsUsingBlock:^(HandwritingGuideStep *step, NSUInteger index, BOOL *stop) {
-        if (step.option & self.guideOptions) [indexes addIndex:index];
-    }];
-    self.visibleGuideIndexes = indexes;
-    if (indexes.count && self.guideCompleted) {
-        NSUInteger next = [indexes indexGreaterThanIndex:self.canonicalGuideIndex];
-        if (next != NSNotFound) {
-            self.canonicalGuideIndex = next;
-            self.guideCompleted = NO;
+    NSMutableArray<NSString *> *prompts = [NSMutableArray array];
+    NSArray<HandwritingGuideStep *> *steps = self.guide.steps;
+    for (NSUInteger index = 0; index < steps.count; index++) {
+        HandwritingGuideStep *step = steps[index];
+        if (step.option & self.guideOptions) {
+            [indexes addIndex:index];
+            [prompts addObject:step.prompt];
         }
-    } else if (indexes.count && ![indexes containsIndex:self.canonicalGuideIndex]) {
-        NSUInteger next = [indexes indexGreaterThanOrEqualToIndex:self.canonicalGuideIndex];
-        self.canonicalGuideIndex = next == NSNotFound ? indexes.lastIndex : next;
+    }
+    if (self.guideOptions) [prompts addObject:CLGuideCompletionPrompt];
+    self.guidePromptsForLayout = prompts;
+    self.visibleGuideIndexes = indexes;
+    NSUInteger next = [indexes indexGreaterThanOrEqualToIndex:self.canonicalGuideIndex + self.guideCompleted];
+    if (next != NSNotFound) {
+        self.canonicalGuideIndex = next;
+        self.guideCompleted = NO;
+    } else if (indexes.count && !self.guideCompleted) {
+        self.canonicalGuideIndex = indexes.lastIndex;
     }
     [self setNeedsDisplay];
 }
 - (void)setGuideOptions:(HandwritingGuideOptions)guideOptions {
     NSParameterAssert((guideOptions & ~HandwritingGuideOptionAll) == 0);
-    if (_guideOptions != guideOptions) [self cancelGuideAdvance];
+    if (self.visibleGuideIndexes && _guideOptions == guideOptions) return;
+    [self cancelGuideAdvance];
     _guideOptions = guideOptions;
     [self updateVisibleGuideIndexes];
 }
 - (BOOL)advanceGuide {
-    if (self.guideStepCount == 0 || self.guideCompleted) return NO;
-    NSUInteger next = [self.visibleGuideIndexes indexGreaterThanIndex:self.canonicalGuideIndex];
-    if (next == NSNotFound) {
-        if (!self.currentGuideStep.advancesOnTouch) return NO;
-        self.guideCompleted = YES;
-    } else {
-        self.canonicalGuideIndex = next;
-    }
-    [self cancelGuideAdvance];
-    [self setNeedsDisplay];
-    return YES;
+    return [self moveGuideForward:YES];
 }
 - (BOOL)previousGuide {
-    if (self.guideStepCount == 0) return NO;
-    if (self.guideCompleted) {
-        self.guideCompleted = NO;
-        self.canonicalGuideIndex = self.visibleGuideIndexes.lastIndex;
-    } else {
-        NSUInteger previous = [self.visibleGuideIndexes indexLessThanIndex:self.canonicalGuideIndex];
-        if (previous == NSNotFound) return NO;
-        self.canonicalGuideIndex = previous;
-    }
+    return [self moveGuideForward:NO];
+}
+- (BOOL)moveGuideForward:(BOOL)forward {
+    if (self.guideStepCount == 0 || (forward && self.guideCompleted)) return NO;
+    NSIndexSet *visible = self.visibleGuideIndexes;
+    NSUInteger target = forward ? [visible indexGreaterThanIndex:self.canonicalGuideIndex]
+        : self.guideCompleted ? visible.lastIndex : [visible indexLessThanIndex:self.canonicalGuideIndex];
+    if (target == NSNotFound && !(forward && self.guideAdvancesOnTouch)) return NO;
+    HandwritingGuideStep *previous = self.currentGuideStep;
+    self.guideCompleted = target == NSNotFound;
+    if (!self.guideCompleted) self.canonicalGuideIndex = target;
     [self cancelGuideAdvance];
-    [self setNeedsDisplay];
+    HandwritingGuideStep *current = self.currentGuideStep;
+    if (previous) [self setNeedsDisplayInRect:CGRectInset(previous.targetRect, -5, -5)];
+    if (current) [self setNeedsDisplayInRect:CGRectInset(current.targetRect, -5, -5)];
     return YES;
 }
-- (void)configureGuideForProblem:(ArithmeticProblem *)problem wordProblem:(WordProblem *)word minimumSize:(CGSize)minimumSize {
-    self.guide = word ? [HandwritingGuide guideForWordProblem:word minimumSize:minimumSize]
-        : [HandwritingGuide guideWithNumber1:problem.number1 number2:problem.number2 operator:problem.operatorSymbol minimumSize:minimumSize];
-    self.canonicalGuideIndex = 0;
-    self.guideCompleted = NO;
-    [self cancelGuideAdvance];
-    [self.triggeredGuideTargets removeAllObjects];
-    [self updateVisibleGuideIndexes];
-}
-- (void)configureGuideWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol minimumSize:(CGSize)minimumSize {
-    self.guide = [HandwritingGuide guideWithNumber1:number1 number2:number2 operator:operatorSymbol minimumSize:minimumSize];
+- (void)applyGuide:(HandwritingGuide *)guide {
+    self.guide = guide;
     self.canonicalGuideIndex = 0;
     self.guideCompleted = NO;
     [self cancelGuideAdvance];
@@ -235,8 +228,6 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (self.activeTouch || touches.count == 0) return;
-    // UIKit normally supplies one touch because multipleTouchEnabled is NO. Choose one
-    // deterministically if an event supplies more; never connect unrelated fingers' paths.
     UITouch *primary = nil;
     for (UITouch *touch in touches) {
         if (!primary || touch.timestamp < primary.timestamp) primary = touch;
@@ -244,24 +235,27 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     self.activeTouch = primary;
     CGPoint point = [primary preciseLocationInView:self];
     self.activeStroke = [[CLCanvasStroke alloc] initWithPoint:point];
+    self.activeStroke.layer.contentsScale = self.contentScaleFactor;
+    [self.activeStroke updateLayer];
+    [self.layer addSublayer:self.activeStroke.layer];
     self.strokeCanAdvanceGuide = !self.guideAdvanceTimer && self.guideAdvancesOnTouch && !self.guideTargetTriggered;
     [self appendStrokePoint:point];
-    [self setNeedsDisplay];
     [self updateAccessibilityState];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
-    [self appendSamplesForTouch:self.activeTouch event:event];
-    [self setNeedsDisplay];
+    [self updateActiveStrokeWithTouches:touches event:event];
 }
 
-- (void)appendSamplesForTouch:(UITouch *)touch event:(UIEvent *)event {
+- (BOOL)updateActiveStrokeWithTouches:(NSSet<UITouch *> *)touches event:(UIEvent *)event {
+    UITouch *touch = self.activeTouch;
+    if (!touch || ![touches containsObject:touch]) return NO;
     for (UITouch *sample in [event coalescedTouchesForTouch:touch]) {
         [self appendStrokePoint:[sample preciseLocationInView:self]];
     }
-    // Include the event's final position even if the coalesced array is empty/incomplete.
     [self appendStrokePoint:[touch preciseLocationInView:self]];
+    [self.activeStroke updateLayer];
+    return YES;
 }
 
 - (void)appendStrokePoint:(CGPoint)point {
@@ -271,7 +265,7 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     CGRect target = self.guideFocusRect;
     if (!CLStrokeSegmentHitsRect(previous, point, target)) return;
 
-    self.guideAdvanceTimer = [NSTimer timerWithTimeInterval:1.0 repeats:NO block:^(NSTimer *timer) {
+    self.guideAdvanceTimer = [NSTimer timerWithTimeInterval:1.0 repeats:NO block:^(__unused NSTimer *timer) {
         [self advanceGuide];
         [self.triggeredGuideTargets addObject:[NSValue valueWithCGRect:target]];
         [self.delegate drawingCanvas:self didAdvanceGuideFromRect:target];
@@ -280,144 +274,107 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
-    [self appendSamplesForTouch:self.activeTouch event:event];
-    [self commitActiveStroke];
+    if ([self updateActiveStrokeWithTouches:touches event:event]) [self commitActiveStroke];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
-    // Keep ink already drawn when a system gesture interrupts, without a synthetic tail.
     if (self.strokeCanAdvanceGuide) [self cancelGuideAdvance];
     [self commitActiveStroke];
 }
 
 - (void)commitActiveStroke {
     if (!self.activeStroke) return;
-    [self.strokes addObject:self.activeStroke];
-    CLCanvasUndoAction *action = [[CLCanvasUndoAction alloc] init];
-    action.strokes = @[self.activeStroke];
-    [self.undoHistory addObject:action];
+    [self.strokes addObject:self.activeStroke.layer];
     self.activeStroke = nil;
     self.activeTouch = nil;
     self.strokeCanAdvanceGuide = NO;
-    [self setNeedsDisplay];
     [self updateAccessibilityState];
     [self.delegate drawingCanvasDidFinishStroke:self];
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) {
-        [self cancelGuideAdvance];
-        [self commitActiveStroke];
-    }
+    if (!self.window) [self finishWritingInteraction];
 }
 
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden) {
-        [self cancelGuideAdvance];
-        [self commitActiveStroke];
-    }
+    if (hidden) [self finishWritingInteraction];
+}
+
+- (void)finishWritingInteraction {
+    [self cancelGuideAdvance];
+    [self commitActiveStroke];
 }
 
 #pragma mark - Drawing and history
 
 - (void)drawRect:(CGRect)rect {
-    if (self.guide && self.guideOptions != 0) [self drawGuide];
-    [UIColor.systemBlueColor setStroke];
-    [UIColor.systemBlueColor setFill];
-    for (CLCanvasStroke *stroke in self.strokes) [stroke draw];
-    [self.activeStroke draw];
-}
-
-- (void)drawGuide {
-    [[ChildUI.brownText colorWithAlphaComponent:0.08] setFill];
-    for (CGFloat x = 18; x < self.bounds.size.width; x += 26) {
-        for (CGFloat y = 18; y < self.bounds.size.height; y += 26) {
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, y, 1.5, 1.5)] fill];
+    if (!self.guide || self.guideOptions == 0) return;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    CGRect paint = CGRectIntersection(CGRectInset(rect, -2, -2), self.bounds);
+    if (CGRectIsEmpty(paint)) return;
+    UIColor *ink = ChildUI.brownText;
+    [[ink colorWithAlphaComponent:0.08] setFill];
+    CGFloat startX = 18 + 26 * MAX(0, floor((CGRectGetMinX(paint) - 18) / 26));
+    CGFloat startY = 18 + 26 * MAX(0, floor((CGRectGetMinY(paint) - 18) / 26));
+    for (CGFloat x = startX; x < CGRectGetMaxX(paint); x += 26) {
+        for (CGFloat y = startY; y < CGRectGetMaxY(paint); y += 26) {
+            CGContextAddEllipseInRect(context, CGRectMake(x, y, 1.5, 1.5));
         }
     }
+    CGContextFillPath(context);
     if (self.currentGuideStep) {
-        CGRect active = self.guideFocusRect;
-        UIBezierPath *focus = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(active, -3, -3) cornerRadius:12];
+        UIBezierPath *focus = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.guideFocusRect, -3, -3) cornerRadius:12];
         [[ChildUI.eggYolk colorWithAlphaComponent:0.13] setFill];
-        [focus fill];
         [[ChildUI.pumpkinOrange colorWithAlphaComponent:0.8] setStroke];
-        focus.lineWidth = 2.5;
-        [focus stroke];
+        CGContextAddPath(context, focus.CGPath);
+        CGContextSetLineWidth(context, 2.5);
+        CGContextDrawPath(context, kCGPathFillStroke);
     }
-    [[ChildUI.brownText colorWithAlphaComponent:0.18] setStroke];
+    [[ink colorWithAlphaComponent:0.18] setStroke];
     CGFloat dash[] = {3, 5};
+    CGContextSetLineDash(context, 0, dash, 2);
+    CGContextSetLineWidth(context, 1);
     for (NSValue *value in self.guide.boxes) {
-        UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:value.CGRectValue cornerRadius:9];
-        box.lineWidth = 1;
-        [box setLineDash:dash count:2 phase:0];
-        [box stroke];
+        if (!CGRectIntersectsRect(paint, value.CGRectValue)) continue;
+        CGContextAddPath(context, [UIBezierPath bezierPathWithRoundedRect:value.CGRectValue cornerRadius:9].CGPath);
+        CGContextStrokePath(context);
     }
-    [[ChildUI.brownText colorWithAlphaComponent:0.6] setStroke];
+    [[ink colorWithAlphaComponent:0.6] setStroke];
+    CGContextSetLineDash(context, 0, NULL, 0);
+    CGContextSetLineWidth(context, 2);
     for (NSValue *value in self.guide.rules) {
         CGRect line = value.CGRectValue;
-        UIBezierPath *path = [UIBezierPath bezierPath];
-        [path moveToPoint:line.origin];
-        [path addLineToPoint:CGPointMake(CGRectGetMaxX(line), CGRectGetMaxY(line))];
-        path.lineWidth = 2;
-        [path stroke];
+        if (!CGRectIntersectsRect(paint, CGRectInset(line, -1, -1))) continue;
+        TeachingAddLine(context, CGRectGetMinX(line), CGRectGetMinY(line), CGRectGetMaxX(line), CGRectGetMaxY(line));
+        CGContextStrokePath(context);
     }
-    for (NSUInteger index = 0; index < self.guide.texts.count; index++) {
-        NSString *text = self.guide.texts[index];
-        CGRect region = self.guide.textRects[index].CGRectValue;
-        CGFloat size = MIN(44, region.size.height * 0.72);
-        UIFont *font = [ChildUI roundedMonoFontOfSize:size weight:UIFontWeightSemibold];
-        while ([text sizeWithAttributes:@{NSFontAttributeName:font}].width > region.size.width * 0.90 && size > 10) {
-            size -= 1;
-            font = [ChildUI roundedMonoFontOfSize:size weight:UIFontWeightSemibold];
-        }
-        UIColor *color = [ChildUI.brownText colorWithAlphaComponent:[text isEqualToString:@"?"] ? 0.24 : 0.85];
-        NSDictionary *attributes = @{NSFontAttributeName:font, NSForegroundColorAttributeName:color};
-        CGSize measured = [text sizeWithAttributes:attributes];
-        [text drawAtPoint:CGPointMake(CGRectGetMidX(region) - measured.width * 0.5,
-                                     CGRectGetMidY(region) - measured.height * 0.5) withAttributes:attributes];
-    }
+    for (HandwritingGuideLabel *label in self.guide.labels) [label drawWithinRect:paint];
 }
 
 - (void)clearCanvas {
-    [self cancelGuideAdvance];
-    [self commitActiveStroke];
+    [self finishWritingInteraction];
     if (self.strokes.count == 0) return;
-    CLCanvasUndoAction *action = [[CLCanvasUndoAction alloc] init];
-    action.restoresClear = YES;
-    action.strokes = [self.strokes copy];
-    [self.undoHistory addObject:action];
-    [self.strokes removeAllObjects];
-    [self setNeedsDisplay];
+    [self.clearedStrokes addObject:self.strokes];
+    for (CAShapeLayer *ink in self.strokes) [ink removeFromSuperlayer];
+    self.strokes = [NSMutableArray array];
     [self updateAccessibilityState];
 }
 
 - (void)undoLastStroke {
-    [self cancelGuideAdvance];
-    [self commitActiveStroke];
-    CLCanvasUndoAction *action = self.undoHistory.lastObject;
-    if (!action) return;
-    if (action.restoresClear) {
-        [self.strokes setArray:action.strokes];
+    [self finishWritingInteraction];
+    if (self.strokes.count) {
+        [self.strokes.lastObject removeFromSuperlayer];
+        [self.strokes removeLastObject];
     } else {
-        [self.strokes removeObjectIdenticalTo:action.strokes.firstObject];
+        NSMutableArray<CAShapeLayer *> *restored = self.clearedStrokes.lastObject;
+        if (!restored) return;
+        self.strokes = restored;
+        [self.clearedStrokes removeLastObject];
+        for (CAShapeLayer *ink in restored) [self.layer addSublayer:ink];
     }
-    [self.undoHistory removeLastObject];
-    [self setNeedsDisplay];
-    [self updateAccessibilityState];
-}
-
-- (void)resetCanvas {
-    self.activeTouch = nil;
-    self.activeStroke = nil;
-    [self cancelGuideAdvance];
-    [self.triggeredGuideTargets removeAllObjects];
-    [self.strokes removeAllObjects];
-    [self.undoHistory removeAllObjects];
-    [self setNeedsDisplay];
     [self updateAccessibilityState];
 }
 

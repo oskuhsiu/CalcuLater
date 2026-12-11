@@ -34,7 +34,7 @@
     XCTAssertLessThan(CGRectGetMidY(tensMark.targetRect), CGRectGetMinY(units.targetRect));
     XCTAssertEqual(CGRectGetMidX(tensMark.targetRect), CGRectGetMidX(tens.targetRect));
     XCTAssertEqual(tensMark.option, HandwritingGuideOptionCarry);
-    XCTAssertEqualObjects(guide.texts, (@[@"5", @"4", @"3", @"7", @"8"]));
+    XCTAssertEqualObjects([guide.labels valueForKey:@"text"], (@[@"5", @"4", @"3", @"7", @"8"]));
     HandwritingGuide *highest = [self guide:99 operation:@"+" second:1];
     XCTAssertNotNil([self step:@"addition.column.2.result" in:highest]);
     XCTAssertNotNil([self step:@"addition.column.1.carry" in:highest]);
@@ -52,9 +52,9 @@
     XCTAssertEqual(borrow[1].targetRect.origin.x, borrow[2].targetRect.origin.x);
     XCTAssertGreaterThan(borrow[2].targetRect.origin.y, borrow[1].targetRect.origin.y);
     XCTAssertGreaterThanOrEqual(borrow[1].targetRect.size.height, 40);
-    XCTAssertEqualObjects(guide.texts, (@[@"0", @"0", @"5", @"8", @"2", @"1"]));
-    XCTAssertFalse([guide.texts containsObject:@"9"]);
-    XCTAssertFalse([guide.texts containsObject:@"10"]);
+    XCTAssertEqualObjects([guide.labels valueForKey:@"text"], (@[@"0", @"0", @"5", @"8", @"2", @"1"]));
+    XCTAssertFalse([[guide.labels valueForKey:@"text"] containsObject:@"9"]);
+    XCTAssertFalse([[guide.labels valueForKey:@"text"] containsObject:@"10"]);
     HandwritingGuide *lendThenReceive = [self guide:123 operation:@"-" second:58];
     HandwritingGuideStep *lent = [self step:@"subtraction.borrow.0.1.lend" in:lendThenReceive];
     HandwritingGuideStep *received = [self step:@"subtraction.borrow.1.1.receive" in:lendThenReceive];
@@ -69,12 +69,12 @@
     XCTAssertGreaterThan(second.targetRect.origin.y, CGRectGetMaxY(first.targetRect));
     HandwritingGuideStep *sumCarry = [self step:@"multiplication.sum.column.1.carry" in:guide];
     XCTAssertGreaterThan(sumCarry.targetRect.origin.y, CGRectGetMaxY(second.targetRect));
-    XCTAssertEqualObjects(guide.texts, (@[@"4", @"3", @"2", @"1"]));
+    XCTAssertEqualObjects([guide.labels valueForKey:@"text"], (@[@"4", @"3", @"2", @"1"]));
     HandwritingGuide *largeCarry = [self guide:98 operation:@"×" second:7];
     XCTAssertNotNil([self step:@"multiplication.row.0.column.0.carry" in:largeCarry]);
     XCTAssertNotNil([self step:@"multiplication.row.0.column.1.carry" in:largeCarry]);
-    XCTAssertFalse([largeCarry.texts containsObject:@"5"]);
-    XCTAssertFalse([largeCarry.texts containsObject:@"6"]);
+    XCTAssertFalse([[largeCarry.labels valueForKey:@"text"] containsObject:@"5"]);
+    XCTAssertFalse([[largeCarry.labels valueForKey:@"text"] containsObject:@"6"]);
     HandwritingGuide *zeroRows = [self guide:9 operation:@"×" second:1000];
     for (NSUInteger row = 0; row < 4; row++) {
         HandwritingGuideStep *step = [self step:[NSString stringWithFormat:@"multiplication.row.%lu.column.0.result", (unsigned long)row] in:zeroRows];
@@ -94,7 +94,7 @@
     XCTAssertLessThan([ids indexOfObject:@"division.stage.0.quotient"], [ids indexOfObject:@"division.stage.0.product"]);
     XCTAssertLessThan([ids indexOfObject:@"division.stage.0.product"], [ids indexOfObject:@"division.stage.0.difference"]);
     XCTAssertLessThan([ids indexOfObject:@"division.stage.0.difference"], [ids indexOfObject:@"division.stage.0.bring-down"]);
-    XCTAssertEqualObjects(zero.texts, (@[@"5", @"5", @"0", @"0", @"1"]));
+    XCTAssertEqualObjects([zero.labels valueForKey:@"text"], (@[@"5", @"5", @"0", @"0", @"1"]));
     XCTAssertEqual([self stepsEnding:@".quotient" in:[self guide:23 operation:@"÷" second:4]].count, 1u);
     XCTAssertEqual([self stepsEnding:@".quotient" in:[self guide:540 operation:@"÷" second:60]].count, 1u);
     XCTAssertEqual([self stepsEnding:@".quotient" in:[self guide:0 operation:@"÷" second:3]].count, 1u);
@@ -115,8 +115,8 @@
     HandwritingGuide *a = [HandwritingGuide guideForWordProblem:first minimumSize:CGSizeMake(378, 420)];
     HandwritingGuide *b = [HandwritingGuide guideForWordProblem:other minimumSize:CGSizeMake(378, 420)];
     XCTAssertEqualObjects(a.boxes, b.boxes);
-    XCTAssertEqualObjects(a.texts, (@[@"="]));
-    XCTAssertEqualObjects(a.texts, b.texts);
+    XCTAssertEqualObjects([a.labels valueForKey:@"text"], (@[@"="]));
+    XCTAssertEqualObjects([a.labels valueForKey:@"text"], [b.labels valueForKey:@"text"]);
     XCTAssertEqualObjects([a.steps valueForKey:@"prompt"], [b.steps valueForKey:@"prompt"]);
     XCTAssertEqualObjects([a.steps valueForKey:@"targetRect"], [b.steps valueForKey:@"targetRect"]);
 }
@@ -172,8 +172,7 @@
     XCTAssertEqual([self stepsEnding:@".leading" in:withCarry].count, 1u);
     WordProblem *missing = [[WordProblem alloc] initWithStory:@"原本有一些，送出 5 個後還有 8 個。"
         templateID:@"guide.missing" grade:1 number1:5 number2:8 operator:@"+" answer:13 unit:@"個"
-        missingAddend:NO missingSubtrahend:NO missingMinuend:YES remainder:0 number3:0 operator2:nil
-        intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0];
+        details:(WordProblemDetails){.missingMinuend = YES}];
     HandwritingGuide *root = [HandwritingGuide guideForWordProblem:missing minimumSize:CGSizeMake(378, 420)];
     XCTAssertEqualObjects(root.steps.firstObject.identifier, @"story.operator");
     XCTAssertTrue(root.steps.firstObject.advancesOnTouch);
@@ -187,17 +186,16 @@
         [words addObject:[[WordProblem alloc] initWithStory:@"題目給出兩個數量，求原來的數量。"
             templateID:@"guide.unknown" grade:1 number1:missing == 3 ? 5 : 13 number2:missing == 3 ? 8 : 5
             operator:missing == 3 ? @"+" : @"-" answer:missing == 3 ? 13 : 8 unit:@"個"
-            missingAddend:missing == 1 missingSubtrahend:missing == 2 missingMinuend:missing == 3 remainder:0
-            number3:0 operator2:nil intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0]];
+            details:(WordProblemDetails){
+                .missingAddend = missing == 1, .missingSubtrahend = missing == 2, .missingMinuend = missing == 3
+            }]];
     }
     [words addObject:[[WordProblem alloc] initWithStory:@"100 個先拿走 30 個，再拿走 20 個。"
         templateID:@"guide.two-step" grade:2 number1:100 number2:30 operator:@"-" answer:50 unit:@"個"
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0 number3:20 operator2:@"-"
-        intermediate:70 isFractionAnswer:NO answerNumerator:0 answerDenominator:0]];
+        details:(WordProblemDetails){.number3 = 20, .operator2 = @"-", .intermediate = 70}]];
     WordProblem *fraction = [[WordProblem alloc] initWithStory:@"平均分成 4 份，取 1 份。"
         templateID:@"guide.fraction" grade:3 number1:1 number2:4 operator:@"/" answer:1 unit:@""
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:0 number3:0 operator2:nil
-        intermediate:0 isFractionAnswer:YES answerNumerator:1 answerDenominator:4];
+        details:(WordProblemDetails){.isFractionAnswer = YES, .answerNumerator = 1, .answerDenominator = 4}];
     [words addObject:fraction];
     for (WordProblem *word in words) {
         HandwritingGuide *guide = [HandwritingGuide guideForWordProblem:word minimumSize:CGSizeMake(378, 420)];

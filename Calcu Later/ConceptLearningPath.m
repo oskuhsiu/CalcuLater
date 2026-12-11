@@ -15,21 +15,16 @@
 - (instancetype)initWithFirst:(NSInteger)a second:(NSInteger)b operation:(NSString *)operation focus:(NSString *)focus story:(WordProblem *)story {
     self = [super init];
     if (self) {
-        NSInteger answer = [operation isEqualToString:@"+"] ? a + b : a - b;
-        _snapshot = story ? [story toArithmeticProblem] : [[ArithmeticProblem alloc] initWithNumber1:a number2:b operator:operation answer:answer];
+        _snapshot = story ? [story toArithmeticProblem] : [[ArithmeticProblem alloc] initWithNumber1:a number2:b operation:ArithmeticOperationForSymbol(operation)];
         _wordProblem = story;
         _focusText = [focus copy];
-        NSString *symbol = [operation isEqualToString:@"-"] ? @"−" : operation;
-        _equationText = [NSString stringWithFormat:@"%ld %@ %ld = ?", (long)a, symbol, (long)b];
+        _equationText = ArithmeticEquation(a, operation, b, @"?");
         _questionText = story.storyText ?: @"這一題可以怎麼算？先想一想，再看每一小步。";
     }
     return self;
 }
 - (ArithmeticProblem *)problem {
-    ArithmeticProblem *copy = [[ArithmeticProblem alloc] initWithNumber1:self.snapshot.number1 number2:self.snapshot.number2 operator:[self.snapshot.operatorSymbol copy] answer:self.snapshot.answer];
-    copy.auxiliaryDistractor = self.snapshot.auxiliaryDistractor;
-    copy.isMultiStep = self.snapshot.isMultiStep;
-    return copy;
+    return [self.snapshot copy];
 }
 @end
 
@@ -77,8 +72,7 @@
     // This reviewed producer supplies exact quantity roles. Never infer them from IDs or prose.
     WordProblem *word = [[WordProblem alloc] initWithStory:story templateID:[NSString stringWithFormat:@"concept.%ld.%ld.%ld", (long)meaning, (long)a, (long)b]
         grade:multiply ? 2 : 3 number1:a number2:b operator:operation answer:multiply ? a * b : a / b unit:answerUnit
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:multiply ? 0 : a % b
-        number3:0 operator2:nil intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:focus];
+        details:(WordProblemDetails){.remainder = multiply ? 0 : a % b, .groupingContext = context, .strategyText = focus}];
     return [[ConceptLearningExample alloc] initWithFirst:a second:b operation:operation focus:focus story:word];
 }
 + (NSArray<ConceptLearningPath *> *)allPaths {

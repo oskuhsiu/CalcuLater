@@ -14,13 +14,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL advancesOnTouch;
 @end
 
+@interface HandwritingGuideLabel : NSObject
+@property (nonatomic, copy, readonly) NSString *text;
+- (void)drawWithinRect:(CGRect)rect;
+@end
+
 @interface HandwritingGuide : NSObject
 @property (nonatomic, readonly) CGSize paperSize;
 @property (nonatomic, copy, readonly) NSArray<HandwritingGuideStep *> *steps;
 @property (nonatomic, copy, readonly) NSArray<NSValue *> *boxes;
 @property (nonatomic, copy, readonly) NSArray<NSValue *> *rules;
-@property (nonatomic, copy, readonly) NSArray<NSString *> *texts;
-@property (nonatomic, copy, readonly) NSArray<NSValue *> *textRects;
+@property (nonatomic, copy, readonly) NSArray<HandwritingGuideLabel *> *labels;
 + (instancetype)guideWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol minimumSize:(CGSize)minimumSize;
 + (instancetype)guideForWordProblem:(WordProblem *)wordProblem minimumSize:(CGSize)minimumSize;
 @end

@@ -206,9 +206,15 @@
 }
 - (void)testUnlimitedWritingContinuesBeyondTenAndRestCountsOnlyComparedQuestions {
     [self openDrill];
+    NSMutableOrderedSet<NSString *> *recentEquations = [NSMutableOrderedSet orderedSet];
     for (NSUInteger index = 1; index <= 11; index++) {
         NSString *expected = [NSString stringWithFormat:@"第 %lu 題 · ∞", (unsigned long)index];
         XCTAssertEqualObjects(self.app.staticTexts[@"session.progress"].label, expected);
+        NSString *equation = self.app.staticTexts[@"practice.problem"].label;
+        XCTAssertGreaterThan(equation.length, 0u);
+        XCTAssertFalse([recentEquations containsObject:equation]);
+        [recentEquations addObject:equation];
+        if (recentEquations.count > 9) [recentEquations removeObjectAtIndex:0];
         [self.app.buttons[@"writing.compare"] tap];
         [self.app.buttons[@"session.next"] tap];
     }

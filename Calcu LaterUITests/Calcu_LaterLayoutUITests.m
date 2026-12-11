@@ -683,6 +683,22 @@
     XCTAssertEqualObjects([addition.value description], @"1");
     [addition tap];
     XCTAssertEqualObjects([addition.value description], @"1", @"A family cannot accidentally disable every operation.");
+    XCUIElement *row = [table.cells containingType:XCUIElementTypeSwitch identifier:addition.identifier].firstMatch;
+    XCUIElement *message = [row.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label BEGINSWITH %@", @"至少需要一種運算"]].firstMatch;
+    CGRect viewport = CGRectIntersection(table.frame, self.app.windows.firstMatch.frame);
+    CGFloat top = MAX(CGRectGetMinY(viewport), CGRectGetMaxY(self.app.navigationBars.firstMatch.frame));
+    viewport = CGRectMake(CGRectGetMinX(viewport), top, viewport.size.width, CGRectGetMaxY(viewport) - top);
+    CGRect visible = CGRectInset(viewport, -0.5, -0.5);
+    NSPredicate *refusalOnscreen = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        if (!row.exists || !message.exists || !addition.hittable || !CGRectContainsRect(visible, addition.frame)) return NO;
+        CGRect rowFrame = row.frame;
+        if (rowFrame.size.height <= visible.size.height) {
+            return CGRectContainsRect(visible, rowFrame) && CGRectContainsRect(visible, message.frame);
+        }
+        return fabs(CGRectGetMinY(rowFrame) - top) <= 0.5 && CGRectIntersectsRect(visible, message.frame);
+    }];
+    XCTestExpectation *visibleRefusal = [self expectationForPredicate:refusalOnscreen evaluatedWithObject:row handler:nil];
+    [self waitForExpectations:@[visibleRefusal] timeout:5];
     [self capture:@"layout-12-settings-last-operation-guard"];
     [self.app.buttons[@"settings.done"] tap];
     // Wait for the real Home endpoint after the animated Settings dismissal.

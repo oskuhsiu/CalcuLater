@@ -9,8 +9,7 @@
         itemName:@"糖果" itemUnit:@"顆" groupName:sharing ? @"個小朋友" : @"包" answerUnit:sharing ? @"顆" : @"包"];
     WordProblem *story = [[WordProblem alloc] initWithStory:@"這是原來完整的分糖果故事。" templateID:@"focused-story" grade:3
         number1:total number2:divisor operator:@"÷" answer:total / divisor unit:context.answerUnit
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:total % divisor number3:0 operator2:nil intermediate:0
-        isFractionAnswer:NO answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:@"故事規則不能變。"];
+        details:(WordProblemDetails){.remainder = total % divisor, .groupingContext = context, .strategyText = @"故事規則不能變。"}];
     return [GroupingTeachingSequence sequenceForWordProblem:story];
 }
 - (NSInteger)indexOf:(GroupingTeachingStepKind)kind sequence:(GroupingTeachingSequence *)sequence {

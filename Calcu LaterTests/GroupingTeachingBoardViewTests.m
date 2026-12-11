@@ -49,8 +49,9 @@
         answerUnit:meaning == GroupingStoryMeaningMakeGroupsOf ? @"包" : @"顆"];
     WordProblem *story = [[WordProblem alloc] initWithStory:@"依照規則，一步一步分糖果。" templateID:@"board-fixture" grade:3
         number1:a number2:b operator:build ? @"×" : @"÷" answer:build ? a * b : a / b unit:context.answerUnit
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:build ? 0 : a % b number3:0 operator2:nil intermediate:0
-        isFractionAnswer:NO answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:@"照同一個規則分。"];
+        details:(WordProblemDetails){
+            .remainder = build ? 0 : a % b, .groupingContext = context, .strategyText = @"照同一個規則分。"
+        }];
     return [GroupingTeachingSequence sequenceForWordProblem:story];
 }
 - (NSInteger)firstIndex:(GroupingTeachingStepKind)kind inSequence:(GroupingTeachingSequence *)sequence {

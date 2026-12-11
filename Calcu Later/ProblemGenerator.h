@@ -11,6 +11,23 @@ typedef NS_ENUM(NSInteger, DrillTier) {
     DrillTierMixed = 4 // 隨機 D1-D3
 };
 
+enum { PracticeQuestionWindowSize = 9 };
+typedef struct {
+    uint32_t keys[PracticeQuestionWindowSize];
+    NSUInteger count, next;
+} PracticeQuestionWindow;
+
+static inline BOOL PracticeQuestionIsRecent(const PracticeQuestionWindow *window, uint32_t key) {
+    for (NSUInteger index = 0; index < window->count; index++) if (window->keys[index] == key) return YES;
+    return NO;
+}
+
+static inline void PracticeRememberQuestion(PracticeQuestionWindow *window, uint32_t key) {
+    window->keys[window->next] = key;
+    window->next = (window->next + 1) % PracticeQuestionWindowSize;
+    if (window->count < PracticeQuestionWindowSize) window->count++;
+}
+
 /// Drill（刷題）區的題目產生器。依 SettingsManager 的 tier + 運算開關產生題目。
 @interface ProblemGenerator : NSObject
 
@@ -26,6 +43,9 @@ typedef NS_ENUM(NSInteger, DrillTier) {
                     allowSubtraction:(BOOL)allowSub
                   allowMultiplication:(BOOL)allowMul
                         allowDivision:(BOOL)allowDiv;
++ (ArithmeticProblem * (^)(id _Nullable previous))questionProviderForTier:(DrillTier)tier
+    allowAddition:(BOOL)allowAdd allowSubtraction:(BOOL)allowSub
+    allowMultiplication:(BOOL)allowMul allowDivision:(BOOL)allowDiv;
 
 @end
 

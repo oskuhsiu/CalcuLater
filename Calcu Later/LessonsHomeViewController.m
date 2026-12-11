@@ -1,8 +1,7 @@
 #import "LessonsHomeViewController.h"
 #import "Lesson.h"
-#import "LessonViewController.h"
+#import "PracticeViewController.h"
 #import "LessonProgressStore.h"
-#import "MultiplicationTableViewController.h"
 #import "OperationTableViewController.h"
 #import "ConceptLearningPath.h"
 #import "ConceptLearningPathViewController.h"
@@ -10,197 +9,241 @@
 #import "DecorativeBackgroundView.h"
 #import <math.h>
 
+static const CGFloat CatalogColumnWidth = 620;
+static const struct { __unsafe_unretained NSString *title, *detail, *identifier; } CatalogSections[] = {
+    {@"數學課程", @"先看示範，再練習拿星星。", @"lessons.section.practice"},
+    {@"動畫探索", @"換題、換數字，不計分。", @"lessons.section.concepts"},
+    {@"運算表", @"從 1 到 9 按段查找。", @"lessons.section.tables"}
+};
+
+static UICollectionViewLayout *CatalogLayout(void) {
+    return [[UICollectionViewCompositionalLayout alloc] initWithSectionProvider:^NSCollectionLayoutSection *(NSInteger index, id<NSCollectionLayoutEnvironment> environment) {
+        CGFloat width = environment.container.effectiveContentSize.width;
+        CGFloat column = MAX(1, MIN(CatalogColumnWidth, width - 32));
+        CGFloat inset = MAX(0, (width - column) / 2);
+        NSCollectionLayoutSize *row = [NSCollectionLayoutSize sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1]
+            heightDimension:[NSCollectionLayoutDimension estimatedDimension:88]];
+        NSCollectionLayoutSection *section = [NSCollectionLayoutSection sectionWithGroup:[NSCollectionLayoutGroup
+            verticalGroupWithLayoutSize:row subitems:@[[NSCollectionLayoutItem itemWithLayoutSize:row]]]];
+        section.contentInsets = NSDirectionalEdgeInsetsMake(6, inset, 20, inset);
+        section.interGroupSpacing = 12;
+        NSCollectionLayoutSize *header = [NSCollectionLayoutSize sizeWithWidthDimension:[NSCollectionLayoutDimension absoluteDimension:column]
+            heightDimension:[NSCollectionLayoutDimension estimatedDimension:index == 0 ? 222 : 78]];
+        section.boundarySupplementaryItems = @[[NSCollectionLayoutBoundarySupplementaryItem boundarySupplementaryItemWithLayoutSize:header
+            elementKind:UICollectionElementKindSectionHeader alignment:NSRectAlignmentTop]];
+        return section;
+    }];
+}
+
+static UICollectionViewLayoutAttributes *FitCatalogView(UIView *view, NSArray<UILabel *> *labels,
+                                                        UICollectionViewLayoutAttributes *attributes, CGFloat horizontalMargin, CGFloat minimum) {
+    CGSize size = attributes.size;
+    for (UILabel *label in labels) label.preferredMaxLayoutWidth = MAX(1, size.width - horizontalMargin);
+    size.height = MAX(minimum, ceil([view systemLayoutSizeFittingSize:CGSizeMake(size.width, 0)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height));
+    UICollectionViewLayoutAttributes *fitted = [attributes copy];
+    fitted.size = size;
+    return fitted;
+}
+
 static UILabel *DiscoveryLabel(CGFloat size, BOOL bold) {
-    UILabel *label = [[UILabel alloc] init];
-    label.font = [ChildUI scaledRoundedFontOfSize:size weight:bold ? UIFontWeightBold : UIFontWeightRegular textStyle:UIFontTextStyleBody maximumPointSize:size * 1.6];
-    label.adjustsFontForContentSizeCategory = YES; label.textColor = ChildUI.brownText; label.numberOfLines = 0;
+    UIFont *font = [ChildUI scaledRoundedFontOfSize:size weight:bold ? UIFontWeightBold : UIFontWeightRegular
+        textStyle:UIFontTextStyleBody maximumPointSize:size * 1.6];
+    UILabel *label = [ChildWrappingLabel labelWithFont:font text:nil];
     [label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     return label;
 }
-/// One constrained cell measures and renders every row. Titles, details and
-/// stars have separate lines, without a fixed height or two-line truncation.
+
+static ChildButton *CatalogHeaderButton(NSString *title, UIColor *color, NSString *identifier) {
+    ChildButton *button = [ChildButton buttonWithTitle:title backgroundColor:color];
+    button.titleLabel.font = [ChildUI scaledRoundedFontOfSize:19 weight:UIFontWeightBold textStyle:UIFontTextStyleBody maximumPointSize:28];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.adjustsFontSizeToFitWidth = NO;
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.textAlignment = NSTextAlignmentCenter;
+    button.accessibilityIdentifier = identifier;
+    button.layer.shadowOpacity = 0;
+    ChildConstraintWithPriority([button.heightAnchor constraintGreaterThanOrEqualToConstant:64], 999).active = YES;
+    return button;
+}
+
+static void ShowLessonStars(UILabel *label, Lesson *lesson) {
+    NSInteger stars = MIN(3, MAX(0, [LessonProgressStore.sharedInstance starsForLessonID:lesson.lessonID]));
+    label.text = @[@"☆☆☆", @"★☆☆", @"★★☆", @"★★★"][stars];
+    label.accessibilityLabel = [NSString stringWithFormat:@"練習星星，%ld 顆，共 3 顆", (long)stars];
+}
 @interface LessonsDiscoveryCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *icon;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *detailLabel;
 @property (nonatomic, strong) UILabel *starsLabel;
-- (CGFloat)heightForWidth:(CGFloat)width;
 @end
 @implementation LessonsDiscoveryCell
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.contentView.backgroundColor = ChildUI.creamBackground; self.contentView.layer.cornerRadius = 24;
-        [ChildUI applySoftShadowOnLayer:self.contentView.layer]; self.shouldGroupAccessibilityChildren = YES;
-        _icon = [[UIImageView alloc] init]; _icon.contentMode = UIViewContentModeScaleAspectFit;
-        _icon.isAccessibilityElement = NO; _icon.translatesAutoresizingMaskIntoConstraints = NO; [self.contentView addSubview:_icon];
-        _titleLabel = DiscoveryLabel(20, YES); _detailLabel = DiscoveryLabel(16, NO); _starsLabel = DiscoveryLabel(22, YES);
-        UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _detailLabel, _starsLabel]];
-        text.axis = UILayoutConstraintAxisVertical; text.spacing = 8; text.translatesAutoresizingMaskIntoConstraints = NO; [self.contentView addSubview:text];
-        [NSLayoutConstraint activateConstraints:@[
-            [_icon.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16], [_icon.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:20],
-            [_icon.widthAnchor constraintEqualToConstant:32], [_icon.heightAnchor constraintEqualToConstant:32],
-            [text.leadingAnchor constraintEqualToAnchor:_icon.trailingAnchor constant:12], [text.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16],
-            [text.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:18], [text.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-18]
-        ]];
+        self.shouldGroupAccessibilityChildren = YES;
+        _titleLabel = DiscoveryLabel(22, YES); _detailLabel = DiscoveryLabel(15, NO); _starsLabel = DiscoveryLabel(18, YES);
+        _starsLabel.textColor = ChildUI.calmGreen;
+        _icon = ChildMountNavigationCard(self.contentView, _titleLabel, _detailLabel, _starsLabel);
     }
     return self;
 }
-- (CGFloat)heightForWidth:(CGFloat)width {
-    CGFloat textWidth = MAX(1, width - 76);
-    for (UILabel *label in @[self.titleLabel, self.detailLabel, self.starsLabel]) label.preferredMaxLayoutWidth = textWidth;
-    CGSize fitting = [self.contentView systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    return MAX(88, ceil(fitting.height));
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat textWidth = MAX(1, self.contentView.bounds.size.width - 76);
-    for (UILabel *label in @[self.titleLabel, self.detailLabel, self.starsLabel]) label.preferredMaxLayoutWidth = textWidth;
+- (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
+    return FitCatalogView(self.contentView, @[self.titleLabel, self.detailLabel, self.starsLabel], attributes, 88, 88);
 }
 @end
 
 @interface LessonsDiscoveryHeader : UICollectionReusableView
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) ChildButton *multiplicationButton;
 @property (nonatomic, strong) ChildButton *exploreButton;
-@property (nonatomic, strong) NSLayoutConstraint *buttonHeight;
-- (CGFloat)heightForWidth:(CGFloat)width;
 @end
 @implementation LessonsDiscoveryHeader
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        _titleLabel = DiscoveryLabel(23, YES); _titleLabel.accessibilityTraits |= UIAccessibilityTraitHeader; _detailLabel = DiscoveryLabel(17, NO);
-        _exploreButton = [ChildButton buttonWithTitle:@"看動畫，不計分" backgroundColor:ChildUI.mintGreen];
-        _exploreButton.titleLabel.font = [ChildUI scaledRoundedFontOfSize:19 weight:UIFontWeightBold textStyle:UIFontTextStyleBody maximumPointSize:28];
-        _exploreButton.titleLabel.adjustsFontForContentSizeCategory = YES; _exploreButton.titleLabel.adjustsFontSizeToFitWidth = NO;
-        _exploreButton.titleLabel.numberOfLines = 1; _exploreButton.titleLabel.textAlignment = NSTextAlignmentCenter;
-        _exploreButton.contentEdgeInsets = UIEdgeInsetsMake(14, 12, 14, 12);
-        _exploreButton.accessibilityIdentifier = @"lessons.explore"; _exploreButton.accessibilityLabel = @"先看動畫，不計分";
+        _titleLabel = DiscoveryLabel(25, YES); _titleLabel.accessibilityTraits |= UIAccessibilityTraitHeader; _detailLabel = DiscoveryLabel(15, NO);
+        _detailLabel.textColor = [ChildUI.brownText colorWithAlphaComponent:0.78];
+        _multiplicationButton = CatalogHeaderButton(@"二年級乘法", ChildUI.pumpkinOrange, @"lessons.grade2.multiplication");
+        UIImageSymbolConfiguration *chevron = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold];
+        [_multiplicationButton setImage:[UIImage systemImageNamed:@"chevron.down" withConfiguration:chevron] forState:UIControlStateNormal];
+        _multiplicationButton.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 8);
+        _multiplicationButton.tintColor = ChildUI.brownText;
+        _multiplicationButton.accessibilityLabel = _multiplicationButton.currentTitle;
+        _multiplicationButton.accessibilityHint = @"選擇九九乘法表或直式乘法練習。";
+        _multiplicationButton.showsMenuAsPrimaryAction = YES;
+        _multiplicationButton.preferredMenuElementOrder = UIContextMenuConfigurationElementOrderFixed;
+        _exploreButton = CatalogHeaderButton(@"看動畫，不計分", ChildUI.mintGreen, @"lessons.explore");
+        _exploreButton.accessibilityLabel = @"先看動畫，不計分";
         _exploreButton.accessibilityHint = @"跳到進位、借位、乘法和兩種除法的探索入口。";
-        NSLayoutConstraint *height = [_exploreButton.heightAnchor constraintGreaterThanOrEqualToConstant:60]; height.priority = 999; height.active = YES; _buttonHeight = height;
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _detailLabel, _exploreButton]];
-        stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = NO; [self addSubview:stack];
-        NSLayoutConstraint *width = [stack.widthAnchor constraintEqualToAnchor:self.widthAnchor constant:-32]; width.priority = 999;
-        [NSLayoutConstraint activateConstraints:@[
-            [stack.centerXAnchor constraintEqualToAnchor:self.centerXAnchor], [stack.widthAnchor constraintLessThanOrEqualToConstant:736], width,
-            [stack.topAnchor constraintEqualToAnchor:self.topAnchor constant:20], [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-12]
-        ]];
+        UIStackView *stack = ChildStack(@[_titleLabel, _detailLabel, _multiplicationButton, _exploreButton], UILayoutConstraintAxisVertical, 12);
+        ChildMountView(stack, self, self.topAnchor, nil, NSDirectionalEdgeInsetsMake(16, 0, 8, 0));
     }
     return self;
 }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    self.buttonHeight.constant = MAX(60, ceil(self.exploreButton.titleLabel.font.lineHeight) + 28);
-}
-- (CGFloat)heightForWidth:(CGFloat)width {
-    self.buttonHeight.constant = MAX(60, ceil(self.exploreButton.titleLabel.font.lineHeight) + 28);
-    CGFloat textWidth = MAX(1, MIN(736, width - 32)); self.titleLabel.preferredMaxLayoutWidth = textWidth; self.detailLabel.preferredMaxLayoutWidth = textWidth;
-    CGSize fitting = [self systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    return ceil(fitting.height);
+- (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
+    return FitCatalogView(self, @[self.titleLabel, self.detailLabel], attributes, 0, 0);
 }
 @end
 
-@interface LessonsHomeViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@interface LessonsHomeViewController () <UICollectionViewDataSource, UICollectionViewDelegate>
 @property (nonatomic, strong) UICollectionView *collectionView;
-@property (nonatomic, strong) NSArray<Lesson *> *addSubLessons;
+@property (nonatomic, strong) NSArray<Lesson *> *lessons;
 @property (nonatomic, strong) NSArray<ConceptLearningPath *> *conceptPaths;
-@property (nonatomic, strong) LessonsDiscoveryCell *measuringCell;
-@property (nonatomic, strong) LessonsDiscoveryHeader *measuringHeader;
-@property (nonatomic) CGFloat lastLayoutWidth;
+@property (nonatomic, strong) UIMenu *gradeTwoMultiplicationMenu;
 @end
 @implementation LessonsHomeViewController
 - (void)viewDidLoad {
     [super viewDidLoad]; [DecorativeBackgroundView installInViewController:self theme:BackgroundThemeLessons];
-    self.addSubLessons = [LessonCatalog addSubLessons]; self.conceptPaths = [ConceptLearningPath allPaths]; self.title = @"學一學";
-    self.navigationController.navigationBar.titleTextAttributes = @{NSFontAttributeName:[ChildUI roundedFontOfSize:22 weight:UIFontWeightBold], NSForegroundColorAttributeName:ChildUI.brownText};
-    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init]; layout.minimumLineSpacing = 16; layout.minimumInteritemSpacing = 16;
-    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+    self.lessons = [[LessonCatalog addSubLessons] arrayByAddingObjectsFromArray:[LessonCatalog gradeTwoMultiplicationLessons]];
+    self.conceptPaths = [ConceptLearningPath allPaths];
+    self.gradeTwoMultiplicationMenu = [self makeGradeTwoMultiplicationMenu];
+    self.title = @"學一學";
+    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:CatalogLayout()];
     self.collectionView.backgroundColor = UIColor.clearColor; self.collectionView.dataSource = self; self.collectionView.delegate = self;
-    self.collectionView.accessibilityIdentifier = @"lessons.catalog"; self.collectionView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.collectionView.accessibilityIdentifier = @"lessons.catalog";
     [self.collectionView registerClass:LessonsDiscoveryCell.class forCellWithReuseIdentifier:@"cell"];
     [self.collectionView registerClass:LessonsDiscoveryHeader.class forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"header"];
-    [self.view addSubview:self.collectionView]; UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [self.collectionView.topAnchor constraintEqualToAnchor:safe.topAnchor], [self.collectionView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
-        [self.collectionView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor], [self.collectionView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]
-    ]];
-    [self resetMeasuringViews];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    ChildMountView(self.collectionView, self.view, safe.topAnchor, safe, NSDirectionalEdgeInsetsZero);
+    [self registerForTraitChanges:@[UITraitPreferredContentSizeCategory.class] withAction:@selector(contentSizeChanged)];
 }
-- (void)resetMeasuringViews {
-    [self.measuringCell removeFromSuperview];
-    [self.measuringHeader removeFromSuperview];
-    self.measuringCell = [[LessonsDiscoveryCell alloc] initWithFrame:CGRectZero];
-    self.measuringHeader = [[LessonsDiscoveryHeader alloc] initWithFrame:CGRectZero];
-    // Hidden siblings inherit the same traits as rendered rows, including
-    // container-specific Dynamic Type overrides. They never enter accessibility.
-    for (UIView *view in @[self.measuringCell, self.measuringHeader]) {
-        view.hidden = YES;
-        view.accessibilityElementsHidden = YES;
-        [self.view addSubview:view];
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    for (NSIndexPath *path in self.collectionView.indexPathsForVisibleItems) {
+        if (path.section != 0) continue;
+        LessonsDiscoveryCell *cell = (LessonsDiscoveryCell *)[self.collectionView cellForItemAtIndexPath:path];
+        ShowLessonStars(cell.starsLabel, self.lessons[path.item]);
     }
 }
-- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.collectionView reloadData]; }
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    if (fabs(self.lastLayoutWidth - self.collectionView.bounds.size.width) > 0.5) { self.lastLayoutWidth = self.collectionView.bounds.size.width; [self.collectionView.collectionViewLayout invalidateLayout]; }
+- (void)contentSizeChanged {
+    [self.collectionView.collectionViewLayout invalidateLayout];
 }
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    if (![previousTraitCollection.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory]) {
-        [self resetMeasuringViews];
-        [self.collectionView reloadData]; [self.collectionView.collectionViewLayout invalidateLayout];
-    }
+- (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)collectionView { return sizeof(CatalogSections) / sizeof(CatalogSections[0]); }
+- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
+    return section == 0 ? self.lessons.count : section == 1 ? self.conceptPaths.count : 3;
 }
-- (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)collectionView { return 3; }
-- (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section { return section == 0 ? self.addSubLessons.count : (section == 1 ? self.conceptPaths.count : 3); }
 - (void)configureCell:(LessonsDiscoveryCell *)cell atIndexPath:(NSIndexPath *)indexPath {
-    cell.starsLabel.hidden = indexPath.section != 0; cell.starsLabel.text = nil; cell.starsLabel.accessibilityLabel = nil;
-    cell.icon.tintColor = indexPath.section == 0 ? ChildUI.pumpkinOrange : [ChildUI candyColorAtIndex:indexPath.item];
+    NSString *title, *detail, *icon, *identifier, *hint;
+    UIColor *accent = [ChildUI candyColorAtIndex:indexPath.item];
+    cell.starsLabel.hidden = indexPath.section != 0;
     if (indexPath.section == 0) {
-        Lesson *lesson = self.addSubLessons[indexPath.item];
-        cell.titleLabel.text = lesson.title; // Preserve the exact existing visible and accessibility titles.
-        cell.icon.image = [UIImage systemImageNamed:lesson.iconName]; cell.detailLabel.text = @"先看示範，再做原來的練習。";
-        NSInteger stars = [[LessonProgressStore sharedInstance] starsForLessonID:lesson.lessonID]; NSMutableString *display = [NSMutableString string];
-        for (NSInteger i = 0; i < 3; i++) [display appendString:i < stars ? @"★" : @"☆"];
-        cell.starsLabel.text = display; cell.starsLabel.accessibilityLabel = [NSString stringWithFormat:@"練習星星，%ld 顆，共 3 顆", (long)stars];
-        cell.accessibilityIdentifier = [@"lessons.lesson." stringByAppendingString:lesson.lessonID]; cell.titleLabel.accessibilityHint = @"打開這一課的示範和練習。";
+        Lesson *lesson = self.lessons[indexPath.item];
+        title = lesson.title;
+        detail = [NSString stringWithFormat:@"%@%ld 題練習",
+            lesson.usesWrittenMultiplication ? @"二年級 · " : @"", (long)lesson.questionCount];
+        icon = lesson.iconName;
+        identifier = [@"lessons.lesson." stringByAppendingString:lesson.lessonID];
+        hint = @"打開示範和練習。";
+        accent = lesson.usesWrittenMultiplication ? ChildUI.pumpkinOrange : ChildUI.mintGreen;
+        ShowLessonStars(cell.starsLabel, lesson);
     } else if (indexPath.section == 1) {
-        ConceptLearningPath *path = self.conceptPaths[indexPath.item]; cell.titleLabel.text = path.title; cell.detailLabel.text = path.summaryText;
-        cell.icon.image = [UIImage systemImageNamed:path.iconName]; cell.accessibilityIdentifier = [@"lessons.concept." stringByAppendingString:path.pathID];
-        cell.titleLabel.accessibilityHint = @"打開不計分的探索題目，再選擇要不要看動畫。";
+        ConceptLearningPath *path = self.conceptPaths[indexPath.item];
+        title = path.title;
+        detail = path.summaryText;
+        icon = path.iconName;
+        identifier = [@"lessons.concept." stringByAppendingString:path.pathID];
+        hint = @"打開探索題目。";
     } else {
-        cell.titleLabel.text = @[@"加法表", @"減法表", @"九九乘法表"][indexPath.item];
-        cell.detailLabel.text = @[@"找一找加起來的數。", @"找一找減掉後的數。", @"看看乘法表，也能選一個段來練習。"][indexPath.item];
-        cell.icon.image = [UIImage systemImageNamed:@[@"plus.square.fill", @"minus.square.fill", @"square.grid.3x3.fill"][indexPath.item]];
-        cell.accessibilityIdentifier = @[@"lessons.table.addition", @"lessons.table.subtraction", @"lessons.table.multiplication"][indexPath.item]; cell.titleLabel.accessibilityHint = @"打開查表。";
+        title = OperationTableTitle((OperationTableKind)indexPath.item);
+        detail = indexPath.item == OperationTableKindMultiplication ? @"聽口訣、練習各段" : @"逐題或整段朗讀";
+        icon = @[@"plus.square.fill", @"minus.square.fill", @"square.grid.3x3.fill"][indexPath.item];
+        identifier = @[@"lessons.table.addition", @"lessons.table.subtraction", @"lessons.table.multiplication"][indexPath.item];
+        hint = nil;
     }
-    cell.titleLabel.accessibilityIdentifier = [cell.accessibilityIdentifier stringByAppendingString:@".title"];
+    cell.titleLabel.text = title;
+    cell.detailLabel.text = detail;
+    cell.titleLabel.accessibilityHint = hint;
+    cell.titleLabel.accessibilityIdentifier = [identifier stringByAppendingString:@".title"];
+    cell.accessibilityIdentifier = identifier;
+    ChildSetNavigationCardSymbol(cell.icon, icon, accent);
 }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     LessonsDiscoveryCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"cell" forIndexPath:indexPath]; [self configureCell:cell atIndexPath:indexPath]; return cell;
 }
-- (void)configureHeader:(LessonsDiscoveryHeader *)header section:(NSInteger)section {
-    header.titleLabel.text = @[@"加減練習 · L1–L5", @"動畫探索 · 不計分", @"查一查 · 運算表"][section];
-    header.detailLabel.text = @[@"照自己的步調選一課。星星只記錄原來的練習。", @"先看例子，換一題想想，再換數字。沒有計時，也不會增加星星。", @"保留加法表、減法表和九九乘法表。"][section];
-    header.titleLabel.accessibilityIdentifier = @[@"lessons.section.practice", @"lessons.section.concepts", @"lessons.section.tables"][section]; header.exploreButton.hidden = section != 0;
-    [header.exploreButton removeTarget:self action:@selector(showConceptPaths) forControlEvents:UIControlEventTouchUpInside];
-    [header.exploreButton addTarget:self action:@selector(showConceptPaths) forControlEvents:UIControlEventTouchUpInside];
-}
 - (UICollectionReusableView *)collectionView:(UICollectionView *)collectionView viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath {
-    LessonsDiscoveryHeader *header = [collectionView dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"header" forIndexPath:indexPath]; [self configureHeader:header section:indexPath.section]; return header;
+    LessonsDiscoveryHeader *header = [collectionView dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"header" forIndexPath:indexPath];
+    NSInteger section = indexPath.section;
+    header.titleLabel.text = CatalogSections[section].title;
+    header.detailLabel.text = CatalogSections[section].detail;
+    header.titleLabel.accessibilityIdentifier = CatalogSections[section].identifier;
+    header.multiplicationButton.hidden = section != 0;
+    header.multiplicationButton.menu = section == 0 ? self.gradeTwoMultiplicationMenu : nil;
+    header.exploreButton.hidden = section != 0;
+    if (![header.exploreButton.allTargets containsObject:self]) {
+        [header.exploreButton addTarget:self action:@selector(showConceptPaths) forControlEvents:UIControlEventTouchUpInside];
+    }
+    return header;
 }
-- (CGSize)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
-    CGFloat width = MAX(1, MIN(736, collectionView.bounds.size.width - 32)); [self configureCell:self.measuringCell atIndexPath:indexPath]; return CGSizeMake(width, [self.measuringCell heightForWidth:width]);
+
+- (UIAction *)routeActionWithTitle:(NSString *)title item:(NSInteger)item section:(NSInteger)section {
+    __weak typeof(self) weakSelf = self;
+    return [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+        [weakSelf openCatalogItem:[NSIndexPath indexPathForItem:item inSection:section]];
+    }];
 }
-- (UIEdgeInsets)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)layout insetForSectionAtIndex:(NSInteger)section {
-    CGFloat side = MAX(16, (collectionView.bounds.size.width - 736) / 2); return UIEdgeInsetsMake(8, side, 20, side);
+
+- (UIMenu *)makeGradeTwoMultiplicationMenu {
+    UIAction *table = [self routeActionWithTitle:OperationTableTitle(OperationTableKindMultiplication)
+        item:OperationTableKindMultiplication section:2];
+    NSMutableArray<UIMenuElement *> *choices = [NSMutableArray arrayWithObject:table];
+    [self.lessons enumerateObjectsUsingBlock:^(Lesson *lesson, NSUInteger index, BOOL *stop) {
+        if (lesson.usesWrittenMultiplication) {
+            [choices addObject:[self routeActionWithTitle:lesson.title item:index section:0]];
+        }
+    }];
+    UIMenu *menu = [UIMenu menuWithChildren:choices];
+    menu.preferredElementSize = UIMenuElementSizeLarge;
+    return menu;
 }
-- (CGSize)collectionView:(UICollectionView *)collectionView layout:(UICollectionViewLayout *)layout referenceSizeForHeaderInSection:(NSInteger)section {
-    [self configureHeader:self.measuringHeader section:section]; return CGSizeMake(collectionView.bounds.size.width, [self.measuringHeader heightForWidth:collectionView.bounds.size.width]);
-}
+
 - (void)showConceptPaths {
-    [self.collectionView layoutIfNeeded]; NSIndexPath *first = [NSIndexPath indexPathForItem:0 inSection:1];
+    NSIndexPath *first = [NSIndexPath indexPathForItem:0 inSection:1];
+    [self.collectionView scrollToItemAtIndexPath:first atScrollPosition:UICollectionViewScrollPositionTop animated:NO];
+    [self.collectionView layoutIfNeeded];
     UICollectionViewLayoutAttributes *attributes = [self.collectionView.collectionViewLayout layoutAttributesForSupplementaryViewOfKind:UICollectionElementKindSectionHeader atIndexPath:first];
     if (!attributes) return;
     CGFloat top = -self.collectionView.adjustedContentInset.top;
@@ -211,12 +254,19 @@ static UILabel *DiscoveryLabel(CGFloat size, BOOL bold) {
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, header.titleLabel);
 }
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
-    [collectionView deselectItemAtIndexPath:indexPath animated:YES]; if (self.presentedViewController) return; UIViewController *controller;
-    if (indexPath.section == 0) controller = [[LessonViewController alloc] initWithLesson:self.addSubLessons[indexPath.item]];
-    else if (indexPath.section == 1) controller = [[ConceptLearningPathViewController alloc] initWithPath:self.conceptPaths[indexPath.item]];
-    else if (indexPath.item == 0) controller = [[OperationTableViewController alloc] initWithKind:OperationTableKindAddition];
-    else if (indexPath.item == 1) controller = [[OperationTableViewController alloc] initWithKind:OperationTableKindSubtraction];
-    else controller = [[MultiplicationTableViewController alloc] init];
+    [collectionView deselectItemAtIndexPath:indexPath animated:ChildUI.motionEnabled];
+    [self openCatalogItem:indexPath];
+}
+
+- (void)openCatalogItem:(NSIndexPath *)indexPath {
+    if (self.presentedViewController) return;
+    UIViewController *controller;
+    if (indexPath.section == 0) {
+        Lesson *lesson = self.lessons[indexPath.item];
+        controller = [[PracticeViewController alloc] initWithKind:PracticeKindLesson lesson:lesson
+                                                            grade:lesson.usesWrittenMultiplication ? 2 : 1];
+    } else if (indexPath.section == 1) controller = [[ConceptLearningPathViewController alloc] initWithPath:self.conceptPaths[indexPath.item]];
+    else controller = [[OperationTableViewController alloc] initWithKind:(OperationTableKind)indexPath.item];
     controller.modalPresentationStyle = UIModalPresentationFullScreen; [self presentViewController:controller animated:YES completion:nil];
 }
 @end

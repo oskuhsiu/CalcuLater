@@ -1,20 +1,54 @@
 #import "SettingsManager.h"
 #import "ProblemGenerator.h"
 
-@interface SettingsManager ()
-@property (nonatomic, strong) NSUserDefaults *userDefaults;
-- (BOOL)hasEnabledOperation;
-@end
+typedef struct {
+    __unsafe_unretained NSString *key;
+    NSInteger defaultValue, minimum, maximum;
+    BOOL boolean;
+} PreferenceDefinition;
 
-@implementation SettingsManager
+static const PreferenceDefinition Preferences[SettingsPreferenceCount] = {
+    [SettingsPreferenceAddition] = {@"operationAddition", YES, 0, 1, YES},
+    [SettingsPreferenceSubtraction] = {@"operationSubtraction", YES, 0, 1, YES},
+    [SettingsPreferenceMultiplication] = {@"operationMultiplication", NO, 0, 1, YES},
+    [SettingsPreferenceDivision] = {@"operationDivision", NO, 0, 1, YES},
+    [SettingsPreferenceSoundEffects] = {@"soundEffectsEnabled", YES, 0, 1, YES},
+    [SettingsPreferenceMascot] = {@"mascotEnabled", YES, 0, 1, YES},
+    [SettingsPreferenceUnlimitedPractice] = {@"unlimitedPractice", YES, 0, 1, YES},
+    [SettingsPreferenceDrillTier] = {@"drillTier", DrillTierD2, DrillTierD1, DrillTierMixed, NO},
+    [SettingsPreferenceAnswerMode] = {@"answerMode", AnswerModeMultipleChoice, AnswerModeMultipleChoice, AnswerModeWriting, NO},
+    [SettingsPreferenceHandwritingGuide] = {@"handwritingGuideOptions", HandwritingGuideOptionAll, 0, HandwritingGuideOptionAll, NO},
+};
+
+static BOOL InRange(NSInteger value, PreferenceDefinition definition) {
+    return value >= definition.minimum && value <= definition.maximum;
+}
+
+static NSInteger ReadPreference(NSUserDefaults *defaults, PreferenceDefinition definition) {
+    id saved = [defaults objectForKey:definition.key];
+    if (!saved) return definition.defaultValue;
+    if (definition.boolean) return [defaults boolForKey:definition.key];
+    NSInteger value;
+    if ([saved isKindOfClass:NSNumber.class]) {
+        double numeric = [saved doubleValue];
+        if (numeric >= definition.minimum && numeric <= definition.maximum && numeric == [saved integerValue]) return (NSInteger)numeric;
+    } else if ([saved isKindOfClass:NSString.class]) {
+        NSScanner *scanner = [NSScanner scannerWithString:saved];
+        if ([scanner scanInteger:&value] && scanner.isAtEnd && InRange(value, definition)) return value;
+    }
+    [defaults setInteger:definition.defaultValue forKey:definition.key];
+    return definition.defaultValue;
+}
+
+@implementation SettingsManager {
+    NSUserDefaults *_defaults;
+}
 
 + (SettingsManager *)sharedInstance {
-    static SettingsManager *sharedInstance = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        sharedInstance = [[SettingsManager alloc] init];
-    });
-    return sharedInstance;
+    static SettingsManager *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ instance = [[SettingsManager alloc] init]; });
+    return instance;
 }
 
 - (instancetype)init {
@@ -22,142 +56,66 @@
 }
 
 - (instancetype)initWithUserDefaults:(NSUserDefaults *)userDefaults {
-    self = [super init];
-    if (self) {
-        _userDefaults = userDefaults;
+    if ((self = [super init])) {
+        _defaults = userDefaults;
         [self loadSettings];
     }
     return self;
 }
 
-- (id)_objOrDefault:(NSString *)key {
-    return [self.userDefaults objectForKey:key];
-}
-
-// Only accept whole numbers. Older launches may have supplied numeric strings
-// through defaults arguments; those remain valid, but malformed data cannot
-// silently become the otherwise valid multiple-choice value 0.
-- (NSInteger)integerForKey:(NSString *)key fallback:(NSInteger)fallback
-                   minimum:(NSInteger)minimum maximum:(NSInteger)maximum {
-    id value = [self.userDefaults objectForKey:key];
-    NSInteger number = fallback;
-    BOOL valid = NO;
-    if ([value isKindOfClass:NSNumber.class]) {
-        double numericValue = [value doubleValue];
-        if (numericValue >= minimum && numericValue <= maximum) {
-            number = [value integerValue];
-            valid = numericValue == number;
-        }
-    } else if ([value isKindOfClass:NSString.class]) {
-        NSScanner *scanner = [NSScanner scannerWithString:value];
-        valid = [scanner scanInteger:&number] && scanner.isAtEnd &&
-                number >= minimum && number <= maximum;
-    }
-    if (value && !valid) [self.userDefaults setInteger:fallback forKey:key];
-    return valid ? number : fallback;
-}
-
-- (void)loadSettings {
-    NSUserDefaults *d = self.userDefaults;
-
-    self.digits1 = [self _objOrDefault:@"digits1"] ? [d integerForKey:@"digits1"] : 2;
-    self.digits2 = [self _objOrDefault:@"digits2"] ? [d integerForKey:@"digits2"] : 2;
-    self.allowNegativeResults = [self _objOrDefault:@"allowNegativeResults"] ? [d boolForKey:@"allowNegativeResults"] : NO;
-
-    self.drillTier = [self integerForKey:@"drillTier" fallback:DrillTierD2
-                               minimum:DrillTierD1 maximum:DrillTierMixed];
-
-    self.operationAddition = [self _objOrDefault:@"operationAddition"] ? [d boolForKey:@"operationAddition"] : YES;
-    self.operationSubtraction = [self _objOrDefault:@"operationSubtraction"] ? [d boolForKey:@"operationSubtraction"] : YES;
-    self.operationMultiplication = [self _objOrDefault:@"operationMultiplication"] ? [d boolForKey:@"operationMultiplication"] : NO;
-    self.operationDivision = [self _objOrDefault:@"operationDivision"] ? [d boolForKey:@"operationDivision"] : NO;
-    if (![self hasEnabledOperation]) {
-        // Match the generator's existing safe fallback without enabling every
-        // operation or throwing away the family's other preferences.
-        self.operationAddition = YES;
-        [d setBool:YES forKey:@"operationAddition"];
-    }
-
-    self.hintShowAnswer = [self _objOrDefault:@"hintShowAnswer"] ? [d boolForKey:@"hintShowAnswer"] : YES;
-    self.hintStandard = [self _objOrDefault:@"hintStandard"] ? [d boolForKey:@"hintStandard"] : YES;
-    self.hintMultiLayer = [self _objOrDefault:@"hintMultiLayer"] ? [d boolForKey:@"hintMultiLayer"] : YES;
-    self.hintAnimated = [self _objOrDefault:@"hintAnimated"] ? [d boolForKey:@"hintAnimated"] : YES;
-
-    self.answerMode = (AnswerMode)[self integerForKey:@"answerMode" fallback:AnswerModeMultipleChoice
-                                            minimum:AnswerModeMultipleChoice maximum:AnswerModeWriting];
-    self.unlimitedPractice = [self _objOrDefault:@"unlimitedPractice"] ? [d boolForKey:@"unlimitedPractice"] : YES;
-    self.handwritingGuideOptions = (HandwritingGuideOptions)[self integerForKey:@"handwritingGuideOptions"
-        fallback:HandwritingGuideOptionAll minimum:0 maximum:HandwritingGuideOptionAll];
-    self.soundEffectsEnabled = [self _objOrDefault:@"soundEffectsEnabled"] ? [d boolForKey:@"soundEffectsEnabled"] : YES;
-    self.mascotEnabled = [self _objOrDefault:@"mascotEnabled"] ? [d boolForKey:@"mascotEnabled"] : YES;
-}
-
-- (void)saveSettings {
-    NSUserDefaults *d = self.userDefaults;
-    if (self.drillTier < DrillTierD1 || self.drillTier > DrillTierMixed) self.drillTier = DrillTierD2;
-    if (self.answerMode != AnswerModeMultipleChoice && self.answerMode != AnswerModeWriting) {
-        self.answerMode = AnswerModeMultipleChoice;
-    }
-    if (![self hasEnabledOperation]) self.operationAddition = YES;
-
-    [d setInteger:self.digits1 forKey:@"digits1"];
-    [d setInteger:self.digits2 forKey:@"digits2"];
-    [d setBool:self.allowNegativeResults forKey:@"allowNegativeResults"];
-
-    [d setInteger:self.drillTier forKey:@"drillTier"];
-
-    [d setBool:self.operationAddition forKey:@"operationAddition"];
-    [d setBool:self.operationSubtraction forKey:@"operationSubtraction"];
-    [d setBool:self.operationMultiplication forKey:@"operationMultiplication"];
-    [d setBool:self.operationDivision forKey:@"operationDivision"];
-
-    [d setBool:self.hintShowAnswer forKey:@"hintShowAnswer"];
-    [d setBool:self.hintStandard forKey:@"hintStandard"];
-    [d setBool:self.hintMultiLayer forKey:@"hintMultiLayer"];
-    [d setBool:self.hintAnimated forKey:@"hintAnimated"];
-
-    [d setInteger:(NSInteger)self.answerMode forKey:@"answerMode"];
-    [d setBool:self.unlimitedPractice forKey:@"unlimitedPractice"];
-    [d setInteger:self.handwritingGuideOptions forKey:@"handwritingGuideOptions"];
-    [d setBool:self.soundEffectsEnabled forKey:@"soundEffectsEnabled"];
-    [d setBool:self.mascotEnabled forKey:@"mascotEnabled"];
-
-    // NSUserDefaults persists changes automatically. Each settings interaction
-    // calls this method, so dismissing the sheet never depends on tapping Done.
-}
-
-- (BOOL)hasEnabledOperation {
-    return self.operationAddition || self.operationSubtraction ||
-           self.operationMultiplication || self.operationDivision;
-}
-
-- (BOOL)isOperationEnabled:(SettingsOperation)operation {
-    switch (operation) {
-        case SettingsOperationAddition: return self.operationAddition;
-        case SettingsOperationSubtraction: return self.operationSubtraction;
-        case SettingsOperationMultiplication: return self.operationMultiplication;
-        case SettingsOperationDivision: return self.operationDivision;
+- (BOOL)hasOperationOtherThan:(SettingsPreference)excluded {
+    for (SettingsPreference option = SettingsPreferenceAddition; option <= SettingsPreferenceDivision; option++) {
+        if (option != excluded && [self valueForPreference:option]) return YES;
     }
     return NO;
 }
 
-- (BOOL)setOperation:(SettingsOperation)operation enabled:(BOOL)enabled {
-    if (operation < SettingsOperationAddition || operation > SettingsOperationDivision) return NO;
-    if (!enabled) {
-        BOOL anotherEnabled = NO;
-        for (SettingsOperation other = SettingsOperationAddition; other <= SettingsOperationDivision; other++) {
-            if (other != operation && [self isOperationEnabled:other]) anotherEnabled = YES;
+- (void)loadSettings {
+    for (SettingsPreference option = 0; option < SettingsPreferenceCount; option++) {
+        PreferenceDefinition definition = Preferences[option];
+        [self setValue:@(ReadPreference(_defaults, definition)) forKey:definition.key];
+    }
+    if (![self hasOperationOtherThan:SettingsPreferenceCount]) {
+        self.operationAddition = YES;
+        [_defaults setBool:YES forKey:Preferences[SettingsPreferenceAddition].key];
+    }
+}
+
+- (void)saveSettings {
+    if (![self hasOperationOtherThan:SettingsPreferenceCount]) self.operationAddition = YES;
+    for (SettingsPreference option = 0; option < SettingsPreferenceCount; option++) {
+        PreferenceDefinition definition = Preferences[option];
+        NSInteger value = [self valueForPreference:option];
+        if (option != SettingsPreferenceHandwritingGuide && !InRange(value, definition)) {
+            value = definition.defaultValue;
+            [self setValue:@(value) forKey:definition.key];
         }
-        if (!anotherEnabled) return NO;
+        if (definition.boolean) [_defaults setBool:value forKey:definition.key];
+        else [_defaults setInteger:value forKey:definition.key];
     }
-    switch (operation) {
-        case SettingsOperationAddition: self.operationAddition = enabled; break;
-        case SettingsOperationSubtraction: self.operationSubtraction = enabled; break;
-        case SettingsOperationMultiplication: self.operationMultiplication = enabled; break;
-        case SettingsOperationDivision: self.operationDivision = enabled; break;
-    }
+}
+
+- (NSInteger)valueForPreference:(SettingsPreference)preference {
+    NSParameterAssert(preference >= 0 && preference < SettingsPreferenceCount);
+    return [[self valueForKey:Preferences[preference].key] integerValue];
+}
+
+- (BOOL)applyValue:(NSInteger)value forPreference:(SettingsPreference)preference {
+    if (preference < 0 || preference >= SettingsPreferenceCount || !InRange(value, Preferences[preference])) return NO;
+    if (!value && preference <= SettingsPreferenceDivision && ![self hasOperationOtherThan:preference]) return NO;
+    [self setValue:@(value) forKey:Preferences[preference].key];
     [self saveSettings];
     return YES;
+}
+
+- (BOOL)isOperationEnabled:(SettingsOperation)operation {
+    return operation >= SettingsOperationAddition && operation <= SettingsOperationDivision
+        && [self valueForPreference:(SettingsPreference)operation];
+}
+
+- (BOOL)setOperation:(SettingsOperation)operation enabled:(BOOL)enabled {
+    return operation >= SettingsOperationAddition && operation <= SettingsOperationDivision
+        && [self applyValue:enabled forPreference:(SettingsPreference)operation];
 }
 
 @end

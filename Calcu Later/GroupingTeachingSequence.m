@@ -2,36 +2,8 @@
 #import "GroupingTeachingAction.h"
 #import "WordProblem.h"
 
-static ArithmeticProblem *GTCopyArithmetic(ArithmeticProblem *problem) {
-    ArithmeticProblem *copy = [[ArithmeticProblem alloc] initWithNumber1:problem.number1
-        number2:problem.number2 operator:[problem.operatorSymbol copy] ?: @"" answer:problem.answer];
-    copy.isMultiStep = problem.isMultiStep;
-    copy.auxiliaryDistractor = problem.auxiliaryDistractor;
-    return copy;
-}
-
 static WordProblem *GTCopyStory(WordProblem *problem) {
-    if (!problem) return nil;
-    return [[WordProblem alloc] initWithStory:[problem.storyText copy]
-        templateID:[problem.templateID copy] grade:problem.grade
-        number1:problem.number1 number2:problem.number2 operator:[problem.operatorSymbol copy]
-        answer:problem.answer unit:[problem.unit copy]
-        missingAddend:problem.missingAddend missingSubtrahend:problem.missingSubtrahend
-        missingMinuend:problem.missingMinuend remainder:problem.remainder
-        number3:problem.number3 operator2:[problem.operator2 copy] intermediate:problem.intermediate
-        isFractionAnswer:problem.isFractionAnswer answerNumerator:problem.answerNumerator
-        answerDenominator:problem.answerDenominator groupingContext:[problem.groupingContext copy]
-        strategyText:[problem.strategyText copy]];
-}
-
-static BOOL GTKnownMeaning(GroupingStoryMeaning meaning) {
-    return meaning == GroupingStoryMeaningBuildEqualGroups ||
-           meaning == GroupingStoryMeaningShareEqually ||
-           meaning == GroupingStoryMeaningMakeGroupsOf;
-}
-
-static BOOL GTLabelIsPresent(NSString *label) {
-    return [label stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0;
+    return problem ? [[WordProblem alloc] initWithProblem:problem] : nil;
 }
 
 static NSInteger GTSum(NSArray<NSNumber *> *counts) {
@@ -40,60 +12,65 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
     return total;
 }
 
+typedef struct {
+    NSArray<NSNumber *> *groups;
+    NSNumber *pool, *unopened, *answer, *remainder;
+} GTState;
+
+typedef struct {
+    GroupingTeachingStepKind kind;
+    NSString *title, *explanation, *spoken, *action, *prompt;
+    GroupingTeachingPredictionKind prediction;
+    NSNumber *expected;
+    NSArray<NSNumber *> *active;
+    NSInteger transfer;
+} GTStepDetails;
+
 @interface GroupingTeachingStep ()
-@property (nonatomic, assign, readwrite) GroupingTeachingStepKind kind;
-@property (nonatomic, copy, readwrite) NSString *title;
-@property (nonatomic, copy, readwrite) NSString *explanation;
-@property (nonatomic, copy, readwrite) NSString *spokenExplanation;
-@property (nonatomic, copy, readwrite) NSString *actionTitle;
-@property (nonatomic, copy, readwrite) NSString *prompt;
-@property (nonatomic, assign, readwrite) GroupingTeachingPredictionKind predictionKind;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *expectedAnswer;
-@property (nonatomic, copy, readwrite) NSArray<NSNumber *> *groupCountsBefore;
-@property (nonatomic, copy, readwrite) NSArray<NSNumber *> *groupCountsAfter;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *poolCountBefore;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *poolCountAfter;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *unopenedGroupCount;
-@property (nonatomic, copy, readwrite) NSArray<NSNumber *> *activeGroupIndices;
-@property (nonatomic, assign, readwrite) NSInteger transferCount;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *visibleAnswer;
-@property (nonatomic, copy, readwrite, nullable) NSNumber *visibleRemainder;
-- (instancetype)initPrivate;
+- (instancetype)initWithGroupsBefore:(NSArray<NSNumber *> *)groups poolBefore:(nullable NSNumber *)pool
+                               after:(GTState)after details:(GTStepDetails)details;
 @end
 
 @implementation GroupingTeachingStep
-- (instancetype)initPrivate { return [super init]; }
+- (instancetype)initWithGroupsBefore:(NSArray<NSNumber *> *)groups poolBefore:(NSNumber *)pool
+                               after:(GTState)after details:(GTStepDetails)details {
+    self = [super init];
+    if (self) {
+        _kind = details.kind;
+        _title = [details.title ?: details.action copy];
+        _explanation = [details.explanation copy];
+        _spokenExplanation = [details.spoken copy];
+        _actionTitle = [details.action copy] ?: @"";
+        _prompt = [details.prompt copy] ?: @"";
+        _predictionKind = details.prediction;
+        _expectedAnswer = details.expected;
+        _groupCountsBefore = [groups copy];
+        _groupCountsAfter = [after.groups copy];
+        _poolCountBefore = pool;
+        _poolCountAfter = after.pool;
+        _unopenedGroupCount = after.unopened;
+        _activeGroupIndices = [details.active copy] ?: @[];
+        _transferCount = details.transfer;
+        _visibleAnswer = after.answer;
+        _visibleRemainder = after.remainder;
+    }
+    return self;
+}
 @end
 
+static NSArray<GroupingTeachingStep *> *GTBuildSteps(
+    GroupingStoryContext *context, NSInteger count, NSInteger size, NSInteger total, NSInteger answer, BOOL predictions);
+
 @interface GroupingTeachingSequence ()
-@property (nonatomic, assign, readwrite) GroupingTeachingStatus status;
-@property (nonatomic, strong) ArithmeticProblem *storedProblem;
-@property (nonatomic, strong, nullable) WordProblem *storedWordProblem;
-@property (nonatomic, copy, readwrite, nullable) GroupingStoryContext *context;
-@property (nonatomic, assign, readwrite) NSInteger remainder;
-@property (nonatomic, copy, readwrite) NSArray<GroupingTeachingStep *> *steps;
-@property (nonatomic, assign) NSInteger groupCount;
-@property (nonatomic, assign) NSInteger groupSize;
-@property (nonatomic, assign) NSInteger total;
+@property (nonatomic, strong, readonly) ArithmeticProblem *storedProblem;
 - (instancetype)initPrivate;
 - (void)validateAndBuildIncludingPredictions:(BOOL)includePredictions;
 @end
 
-/// Private construction state. Only bounded, validated quantities reach this builder.
-@interface GTSequenceBuilder : NSObject
-@property (nonatomic, strong) GroupingTeachingSequence *sequence;
-@property (nonatomic, strong) NSMutableArray<NSNumber *> *groups;
-@property (nonatomic, strong) NSMutableArray<GroupingTeachingStep *> *steps;
-@property (nonatomic, copy, nullable) NSNumber *pool;
-@property (nonatomic, copy, nullable) NSNumber *visibleAnswer;
-@property (nonatomic, copy, nullable) NSNumber *visibleRemainder;
-@property (nonatomic, assign) BOOL includePredictions;
-- (NSArray<GroupingTeachingStep *> *)build;
-- (void)inspectRemainder;
-- (void)finish;
-@end
-
-@implementation GroupingTeachingSequence
+@implementation GroupingTeachingSequence {
+    ArithmeticProblem *_storedProblem;
+    WordProblem *_storedWordProblem;
+}
 
 - (instancetype)initPrivate {
     self = [super init];
@@ -105,8 +82,8 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
 }
 
 - (BOOL)isSupported { return self.status == GroupingTeachingStatusSupported; }
-- (ArithmeticProblem *)problem { return GTCopyArithmetic(self.storedProblem); }
-- (WordProblem *)wordProblem { return GTCopyStory(self.storedWordProblem); }
+- (ArithmeticProblem *)problem { return [_storedProblem copy]; }
+- (WordProblem *)wordProblem { return GTCopyStory(_storedWordProblem); }
 
 + (instancetype)sequenceForWordProblem:(WordProblem *)problem {
     return [self sequenceForWordProblem:problem includePredictions:YES];
@@ -115,12 +92,12 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
 + (instancetype)sequenceForWordProblem:(WordProblem *)problem includePredictions:(BOOL)includePredictions {
     GroupingTeachingSequence *sequence = [[self alloc] initPrivate];
     // Copy the full story BEFORE validation; the arithmetic bridge deliberately loses context.
-    sequence.storedWordProblem = GTCopyStory(problem);
-    WordProblem *story = sequence.storedWordProblem;
-    sequence.storedProblem = [[ArithmeticProblem alloc] initWithNumber1:story.number1
+    WordProblem *story = GTCopyStory(problem);
+    sequence->_storedWordProblem = story;
+    sequence->_storedProblem = [[ArithmeticProblem alloc] initWithNumber1:story.number1
         number2:story.number2 operator:[story.operatorSymbol copy] ?: @"" answer:story.answer];
-    sequence.context = story.groupingContext;
-    sequence.remainder = story.remainder;
+    sequence->_context = story.groupingContext;
+    sequence->_remainder = story.remainder;
     if (!story || story.missingAddend || story.missingSubtrahend || story.missingMinuend ||
         story.operator2 != nil || story.number3 != 0 || story.intermediate != 0 ||
         story.isFractionAnswer || story.answerNumerator != 0 || story.answerDenominator != 0) return sequence;
@@ -136,32 +113,31 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
                                    meaning:(GroupingStoryMeaning)meaning
                         includePredictions:(BOOL)includePredictions {
     GroupingTeachingSequence *sequence = [[self alloc] initPrivate];
-    sequence.storedProblem = GTCopyArithmetic(problem);
-    ArithmeticProblem *snapshot = sequence.storedProblem;
+    ArithmeticProblem *snapshot = [problem copy]
+        ?: [[ArithmeticProblem alloc] initWithNumber1:0 number2:0 operator:@"" answer:0];
+    sequence->_storedProblem = snapshot;
+    if (!snapshot.operatorSymbol) snapshot.operatorSymbol = @"";
     if ([snapshot.operatorSymbol isEqualToString:@"*"]) snapshot.operatorSymbol = @"×";
     if ([snapshot.operatorSymbol isEqualToString:@"/"]) snapshot.operatorSymbol = @"÷";
     if (!problem || snapshot.isMultiStep) return sequence;
-    if (GTKnownMeaning(meaning)) {
-        sequence.context = [[GroupingStoryContext alloc] initWithMeaning:meaning itemName:@"物件"
-            itemUnit:@"個" groupName:@"組"
-            answerUnit:meaning == GroupingStoryMeaningMakeGroupsOf ? @"組" : @"個"];
-    }
+    sequence->_context = [[GroupingStoryContext alloc] initWithMeaning:meaning itemName:@"物件"
+        itemUnit:@"個" groupName:@"組" answerUnit:meaning == GroupingStoryMeaningMakeGroupsOf ? @"組" : @"個"];
     // Only bare arithmetic lacks a remainder field. Do not use auxiliaryDistractor as one.
     if ([snapshot.operatorSymbol isEqualToString:@"÷"] && snapshot.number1 >= 0 && snapshot.number2 > 0) {
-        sequence.remainder = snapshot.number1 % snapshot.number2;
+        sequence->_remainder = snapshot.number1 % snapshot.number2;
     }
     [sequence validateAndBuildIncludingPredictions:includePredictions];
     return sequence;
 }
 
 - (void)validateAndBuildIncludingPredictions:(BOOL)includePredictions {
-    ArithmeticProblem *problem = self.storedProblem;
+    ArithmeticProblem *problem = _storedProblem;
     NSInteger a = problem.number1, b = problem.number2, answer = problem.answer, r = self.remainder;
-    if (a < 0 || b < 0 || answer < 0 || r < 0 || problem.isMultiStep) return;
+    if (a < 0 || b < 0 || answer < 0 || r < 0) return;
     BOOL multiply = [problem.operatorSymbol isEqualToString:@"×"];
     BOOL divide = [problem.operatorSymbol isEqualToString:@"÷"];
     if (!multiply && !divide) {
-        self.status = GroupingTeachingStatusMissingOrUnsupportedMeaning;
+        _status = GroupingTeachingStatusMissingOrUnsupportedMeaning;
         return;
     }
     // Validate arithmetic without overflow and BEFORE allocating groups or taking any numeric loop.
@@ -172,18 +148,16 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
         if (b == 0 || r >= b || a / b != answer || a % b != r) return;
     }
     GroupingStoryContext *context = self.context;
-    if (!context || !GTKnownMeaning(context.meaning)) {
-        self.status = GroupingTeachingStatusMissingOrUnsupportedMeaning;
+    if (!context) {
+        _status = GroupingTeachingStatusMissingOrUnsupportedMeaning;
         return;
     }
-    if (!GTLabelIsPresent(context.itemName) || !GTLabelIsPresent(context.itemUnit) ||
-        !GTLabelIsPresent(context.groupName) || !GTLabelIsPresent(context.answerUnit)) return;
     BOOL build = context.meaning == GroupingStoryMeaningBuildEqualGroups;
     BOOL share = context.meaning == GroupingStoryMeaningShareEqually;
     if (build != multiply) return;
     NSString *expectedUnit = share || build ? context.itemUnit : context.groupName;
     if (![context.answerUnit isEqualToString:expectedUnit] ||
-        (self.storedWordProblem && ![self.storedWordProblem.unit isEqualToString:context.answerUnit])) return;
+        (_storedWordProblem && ![_storedWordProblem.unit isEqualToString:context.answerUnit])) return;
 
     NSInteger g = build || share ? b : answer;
     NSInteger s = build ? a : (share ? answer : b);
@@ -191,297 +165,243 @@ static NSInteger GTSum(NSArray<NSNumber *> *counts) {
     // Including the leftover tray, never more than nine rows. In particular, never
     // construct quotient-sized empty packing boxes and then discover an oversized board.
     if (g > 9 || s > 10 || total > 90 || (r > 0 && g >= 9)) {
-        self.status = GroupingTeachingStatusOutsideConcreteBounds;
+        _status = GroupingTeachingStatusOutsideConcreteBounds;
         return;
     }
-    self.groupCount = g;
-    self.groupSize = s;
-    self.total = total;
-    GTSequenceBuilder *builder = [[GTSequenceBuilder alloc] init];
-    builder.sequence = self;
-    builder.includePredictions = includePredictions;
-    self.steps = [builder build];
-    self.status = GroupingTeachingStatusSupported;
+    _steps = [GTBuildSteps(context, g, s, total, answer, includePredictions) copy];
+    _status = GroupingTeachingStatusSupported;
 }
 
 @end
 
-@implementation GTSequenceBuilder
+static NSArray<NSNumber *> *GTNumbers(NSInteger count, NSInteger first, NSInteger stride) {
+    NSMutableArray<NSNumber *> *values = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger index = 0; index < count; index++) [values addObject:@(first + index * stride)];
+    return [values copy];
+}
 
-- (NSString *)stateSummary {
-    GroupingStoryContext *context = self.sequence.context;
-    NSString *unit = context.itemUnit, *group = context.groupName;
+static NSString *GTStateSummary(GroupingStoryContext *context, NSInteger size, GTState state) {
+    NSString *unit = context.itemUnit, *group = context.groupName, *item = context.itemName;
+    long count = (long)state.groups.count, pool = state.pool.longValue;
     if (context.meaning == GroupingStoryMeaningBuildEqualGroups) {
         return [NSString stringWithFormat:@"現在有 %ld %@，每%@的%@有 %ld %@；還有 %ld %@尚未建立。",
-            (long)self.groups.count, group, group, context.itemName, (long)self.sequence.groupSize, unit,
-            (long)(self.sequence.groupCount - (NSInteger)self.groups.count), group];
+            count, group, group, item, (long)size, unit, state.unopened.longValue, group];
     }
     if (context.meaning == GroupingStoryMeaningShareEqually) {
-        NSInteger each = self.groups.firstObject.integerValue;
         return [NSString stringWithFormat:@"%ld %@，每%@的%@現在有 %ld %@；共同待分的%@還有 %ld %@。",
-            (long)self.groups.count, group, group, context.itemName, (long)each, unit,
-            context.itemName, (long)self.pool.integerValue, unit];
+            count, group, group, item, state.groups.firstObject.longValue, unit, item, pool, unit];
     }
     return [NSString stringWithFormat:@"已完成 %ld %@，每%@的%@有 %ld %@；待分組的%@還有 %ld %@。",
-        (long)self.groups.count, group, group, context.itemName, (long)self.sequence.groupSize, unit,
-        context.itemName, (long)self.pool.integerValue, unit];
+        count, group, group, item, (long)size, unit, item, pool, unit];
 }
 
-- (void)appendKind:(GroupingTeachingStepKind)kind title:(NSString *)title
-      explanation:(NSString *)explanation action:(NSString *)action
-           prompt:(NSString *)prompt prediction:(GroupingTeachingPredictionKind)prediction
-         expected:(NSNumber *)expected before:(NSArray<NSNumber *> *)before
-       poolBefore:(NSNumber *)poolBefore active:(NSArray<NSNumber *> *)active transfer:(NSInteger)transfer {
-    GroupingTeachingStep *step = [[GroupingTeachingStep alloc] initPrivate];
-    step.kind = kind;
-    step.title = title;
-    step.explanation = explanation;
-    step.actionTitle = action;
-    step.prompt = prompt;
-    step.predictionKind = prediction;
-    step.expectedAnswer = expected;
-    step.groupCountsBefore = before;
-    step.groupCountsAfter = self.groups;
-    step.poolCountBefore = poolBefore;
-    step.poolCountAfter = self.pool;
-    if (self.sequence.context.meaning == GroupingStoryMeaningBuildEqualGroups) {
-        step.unopenedGroupCount = @(self.sequence.groupCount - (NSInteger)self.groups.count);
-    }
-    step.activeGroupIndices = active;
-    step.transferCount = transfer;
-    step.visibleAnswer = self.visibleAnswer;
-    step.visibleRemainder = self.visibleRemainder;
-    step.spokenExplanation = [NSString stringWithFormat:@"%@ %@%@", explanation, [self stateSummary],
-        prompt.length ? [@" " stringByAppendingString:prompt] : @""];
-    [self.steps addObject:step];
+static void GTAppend(NSMutableArray<GroupingTeachingStep *> *steps, GroupingStoryContext *context,
+                     NSInteger size, GTState after, GTStepDetails details) {
+    details.spoken = [NSString stringWithFormat:@"%@ %@%@", details.explanation, GTStateSummary(context, size, after),
+        details.prompt.length ? [@" " stringByAppendingString:details.prompt] : @""];
+    GroupingTeachingStep *previous = steps.lastObject;
+    [steps addObject:[[GroupingTeachingStep alloc] initWithGroupsBefore:previous ? previous.groupCountsAfter : after.groups
+        poolBefore:previous ? previous.poolCountAfter : after.pool after:after details:details]];
 }
 
-- (void)appendSettledKind:(GroupingTeachingStepKind)kind title:(NSString *)title explanation:(NSString *)explanation {
-    [self appendKind:kind title:title explanation:explanation action:@"" prompt:@""
-        prediction:GroupingTeachingPredictionKindNone expected:nil before:self.groups
-        poolBefore:self.pool active:@[] transfer:0];
+static GTStepDetails GTPrediction(NSString *prompt, GroupingTeachingPredictionKind kind, NSNumber *expected) {
+    return (GTStepDetails){.kind = GroupingTeachingStepKindPredict, .title = @"先想一想",
+        .explanation = @"可以先猜一猜，也可以直接看這一步；不計分。", .prompt = prompt, .prediction = kind, .expected = expected};
 }
 
-- (void)predict:(NSString *)prompt kind:(GroupingTeachingPredictionKind)kind expected:(NSNumber *)expected {
-    if (!self.includePredictions) return;
-    [self appendKind:GroupingTeachingStepKindPredict title:@"先想一想"
-        explanation:@"可以先猜一猜，也可以直接看這一步；不計分。" action:@"" prompt:prompt
-        prediction:kind expected:expected before:self.groups poolBefore:self.pool active:@[] transfer:0];
-}
-
-- (NSArray<GroupingTeachingStep *> *)build {
-    self.groups = [NSMutableArray array];
-    self.steps = [NSMutableArray array];
-    GroupingStoryContext *context = self.sequence.context;
+static NSArray<GroupingTeachingStep *> *GTBuildSteps(
+    GroupingStoryContext *context, NSInteger count, NSInteger size, NSInteger total, NSInteger answer, BOOL predictions) {
+    NSMutableArray<GroupingTeachingStep *> *steps = [NSMutableArray array];
     BOOL build = context.meaning == GroupingStoryMeaningBuildEqualGroups;
     BOOL share = context.meaning == GroupingStoryMeaningShareEqually;
-    NSInteger g = self.sequence.groupCount, s = self.sequence.groupSize;
     NSString *item = context.itemName, *unit = context.itemUnit, *group = context.groupName;
-    if (!build) self.pool = @(self.sequence.total);
-    if (share) for (NSInteger recipient = 0; recipient < g; recipient++) [self.groups addObject:@0];
+    GTState state = {.groups = share ? GTNumbers(count, 0, 0) : @[], .pool = build ? nil : @(total),
+        .unopened = build ? @(count) : nil};
+    NSString *observe, *countPrompt, *action, *explanation;
+    GroupingTeachingStepKind actionKind;
+    if (build) {
+        observe = [NSString stringWithFormat:@"每%@的%@有 %ld %@，要建立 %ld %@。一次建立一%@，看看合起來有多少。",
+            group, item, (long)size, unit, (long)count, group, group];
+        countPrompt = [NSString stringWithFormat:@"再建立一%@後，現在的%@合起來有幾%@？", group, item, unit];
+        action = [NSString stringWithFormat:@"建立一%@", group];
+        explanation = [NSString stringWithFormat:@"新建一%@，放入%@ %ld %@；每%@的數量一樣。", group, item, (long)size, unit, group];
+        actionKind = GroupingTeachingStepKindBuildGroup;
+    } else if (share) {
+        observe = [NSString stringWithFormat:@"把%@ %ld %@平均分給 %ld %@。每一輪都讓每%@拿 1 %@。",
+            item, (long)total, unit, (long)count, group, group, unit];
+        countPrompt = [NSString stringWithFormat:@"每%@再拿 1 %@後，每%@會有幾%@？", group, unit, group, unit];
+        action = [NSString stringWithFormat:@"每%@再分 1 %@", group, unit];
+        explanation = [NSString stringWithFormat:@"每%@的%@都增加 1 %@，這一輪共分出 %ld %@，每%@的數量仍然一樣。",
+            group, item, unit, (long)count, unit, group];
+        actionKind = GroupingTeachingStepKindShareRound;
+    } else {
+        observe = [NSString stringWithFormat:@"%@共有 %ld %@，每%@要有 %ld %@。一次分出完整的一%@，看看能分成幾%@。",
+            item, (long)total, unit, group, (long)size, unit, group, group];
+        countPrompt = [NSString stringWithFormat:@"再分出一%@後，完成的數量會是幾%@？", group, group];
+        action = [NSString stringWithFormat:@"分出一%@", group];
+        explanation = [NSString stringWithFormat:@"從待分組區拿出%@ %ld %@，分成完整的一%@。", item, (long)size, unit, group];
+        actionKind = GroupingTeachingStepKindPackGroup;
+    }
+    GTAppend(steps, context, size, state, (GTStepDetails){.kind = GroupingTeachingStepKindObserve,
+        .title = @"先看題目的規則", .explanation = observe});
 
-    NSString *observe;
-    if (build) observe = [NSString stringWithFormat:@"每%@的%@有 %ld %@，要建立 %ld %@。一次建立一%@，看看合起來有多少。",
-        group, item, (long)s, unit, (long)g, group, group];
-    else if (share) observe = [NSString stringWithFormat:@"把%@ %ld %@平均分給 %ld %@。每一輪都讓每%@拿 1 %@。",
-        item, (long)self.sequence.total, unit, (long)g, group, group, unit];
-    else observe = [NSString stringWithFormat:@"%@共有 %ld %@，每%@要有 %ld %@。一次分出完整的一%@，看看能分成幾%@。",
-        item, (long)self.sequence.total, unit, group, (long)s, unit, group, group];
-    [self appendSettledKind:GroupingTeachingStepKindObserve title:@"先看題目的規則" explanation:observe];
+    NSArray<NSNumber *> *recipients = share ? GTNumbers(count, 0, 1) : @[];
+    NSInteger actions = share ? size : count, transfer = share ? count : size;
+    for (NSInteger index = 1; index <= actions; index++) {
+        if (predictions) GTAppend(steps, context, size, state,
+            GTPrediction(countPrompt, GroupingTeachingPredictionKindCount, @(build ? index * size : index)));
+        state.groups = GTNumbers(share ? count : index, share ? index : size, 0);
+        state.pool = build ? nil : @(total - index * transfer);
+        state.unopened = build ? @(count - index) : nil;
+        GTAppend(steps, context, size, state, (GTStepDetails){.kind = actionKind,
+            .explanation = explanation, .action = action, .active = share ? recipients : @[@(index - 1)], .transfer = transfer});
+    }
 
-    NSInteger actions = share ? s : g;
-    for (NSInteger index = 0; index < actions; index++) {
-        NSInteger nextCount = share ? index + 1 : (build ? GTSum(self.groups) + s : (NSInteger)self.groups.count + 1);
-        NSString *prompt = share
-            ? [NSString stringWithFormat:@"每%@再拿 1 %@後，每%@會有幾%@？", group, unit, group, unit]
-            : (build ? [NSString stringWithFormat:@"再建立一%@後，現在的%@合起來有幾%@？", group, item, unit]
-                     : [NSString stringWithFormat:@"再分出一%@後，完成的數量會是幾%@？", group, group]);
-        [self predict:prompt kind:GroupingTeachingPredictionKindCount expected:@(nextCount)];
-        NSArray<NSNumber *> *before = [self.groups copy];
-        NSNumber *poolBefore = self.pool;
-        NSMutableArray<NSNumber *> *active = [NSMutableArray array];
-        NSString *explanation, *action;
-        if (share) {
-            for (NSInteger recipient = 0; recipient < g; recipient++) {
-                self.groups[recipient] = @(self.groups[recipient].integerValue + 1);
-                [active addObject:@(recipient)];
-            }
-            self.pool = @(self.pool.integerValue - g);
-            action = [NSString stringWithFormat:@"每%@再分 1 %@", group, unit];
-            explanation = [NSString stringWithFormat:@"每%@的%@都增加 1 %@，這一輪共分出 %ld %@，每%@的數量仍然一樣。",
-                group, item, unit, (long)g, unit, group];
-        } else {
-            [active addObject:@(self.groups.count)];
-            [self.groups addObject:@(s)];
-            if (!build) self.pool = @(self.pool.integerValue - s);
-            action = [NSString stringWithFormat:build ? @"建立一%@" : @"分出一%@", group];
-            explanation = build
-                ? [NSString stringWithFormat:@"新建一%@，放入%@ %ld %@；每%@的數量一樣。", group, item, (long)s, unit, group]
-                : [NSString stringWithFormat:@"從待分組區拿出%@ %ld %@，分成完整的一%@。", item, (long)s, unit, group];
+    NSInteger remainder = state.pool.integerValue;
+    if (!build) {
+        if (predictions && remainder > 0) {
+            NSString *prompt = share
+                ? [NSString stringWithFormat:@"待分區剩下 %ld %@，還能讓每%@再拿 1 %@嗎？", (long)remainder, unit, group, unit]
+                : [NSString stringWithFormat:@"待分組區剩下 %ld %@，還夠再分成完整的一%@嗎？一%@需要 %ld %@。",
+                    (long)remainder, unit, group, group, (long)transfer, unit];
+            GTAppend(steps, context, size, state, GTPrediction(prompt, GroupingTeachingPredictionKindCanContinue, @NO));
         }
-        [self appendKind:share ? GroupingTeachingStepKindShareRound : (build ? GroupingTeachingStepKindBuildGroup : GroupingTeachingStepKindPackGroup)
-            title:action explanation:explanation action:action prompt:@""
-            prediction:GroupingTeachingPredictionKindNone expected:nil before:before poolBefore:poolBefore
-            active:active transfer:share ? g : s];
+        state.remainder = @(remainder);
+        NSString *why;
+        if (remainder == 0) why = [NSString stringWithFormat:@"%@已經全部%@，共同的區域剩下 0 %@，沒有餘數。",
+            item, share ? @"平均分完" : @"分組完成", unit];
+        else if (share) why = [NSString stringWithFormat:@"剩下的%@有 %ld %@。再讓每%@拿 1 %@需要 %ld %@，現在不夠。這些共同留下的%@不是每%@各剩一份。",
+            item, (long)remainder, unit, group, unit, (long)transfer, unit, item, group];
+        else why = [NSString stringWithFormat:@"剩下的%@有 %ld %@，不到一%@需要的 %ld %@，不能再分成完整的一%@。留下的是%@，不是完整的%@。",
+            item, (long)remainder, unit, group, (long)transfer, unit, group, item, group];
+        GTAppend(steps, context, size, state, (GTStepDetails){.kind = GroupingTeachingStepKindInspectRemainder,
+            .title = @"看看為什麼停下來", .explanation = why});
     }
 
-    if (!build) [self inspectRemainder];
-    [self finish];
-    return [self.steps copy];
-}
-
-- (void)inspectRemainder {
-    GroupingStoryContext *context = self.sequence.context;
-    BOOL share = context.meaning == GroupingStoryMeaningShareEqually;
-    NSInteger remaining = self.pool.integerValue;
-    NSInteger needed = share ? self.sequence.groupCount : self.sequence.groupSize;
-    NSString *unit = context.itemUnit, *group = context.groupName, *item = context.itemName;
-    if (remaining > 0) {
-        NSString *prompt = share
-            ? [NSString stringWithFormat:@"待分區剩下 %ld %@，還能讓每%@再拿 1 %@嗎？", (long)remaining, unit, group, unit]
-            : [NSString stringWithFormat:@"待分組區剩下 %ld %@，還夠再分成完整的一%@嗎？一%@需要 %ld %@。", (long)remaining, unit, group, group, (long)needed, unit];
-        [self predict:prompt kind:GroupingTeachingPredictionKindCanContinue expected:@NO];
-    }
-    self.visibleRemainder = @(remaining);
-    NSString *explanation;
-    if (remaining == 0) explanation = [NSString stringWithFormat:@"%@已經全部%@，共同的區域剩下 0 %@，沒有餘數。",
-        item, share ? @"平均分完" : @"分組完成", unit];
-    else if (share) explanation = [NSString stringWithFormat:@"剩下的%@有 %ld %@。再讓每%@拿 1 %@需要 %ld %@，現在不夠。這些共同留下的%@不是每%@各剩一份。",
-        item, (long)remaining, unit, group, unit, (long)needed, unit, item, group];
-    else explanation = [NSString stringWithFormat:@"剩下的%@有 %ld %@，不到一%@需要的 %ld %@，不能再分成完整的一%@。留下的是%@，不是完整的%@。",
-        item, (long)remaining, unit, group, (long)needed, unit, group, item, group];
-    [self appendSettledKind:GroupingTeachingStepKindInspectRemainder title:@"看看為什麼停下來" explanation:explanation];
-}
-
-- (void)finish {
-    GroupingStoryContext *context = self.sequence.context;
-    BOOL build = context.meaning == GroupingStoryMeaningBuildEqualGroups;
-    BOOL share = context.meaning == GroupingStoryMeaningShareEqually;
-    NSInteger answer = self.sequence.storedProblem.answer, r = self.sequence.remainder;
-    NSString *unit = context.itemUnit, *item = context.itemName, *group = context.groupName;
-    self.visibleAnswer = @(answer);
+    state.answer = @(answer);
     NSString *write = build
         ? [NSString stringWithFormat:@"把建立好的%@合起來，%@一共有 %ld %@。", group, item, (long)answer, context.answerUnit]
         : (share ? [NSString stringWithFormat:@"每%@分到的%@最多有 %ld %@。", group, item, (long)answer, context.answerUnit]
                  : [NSString stringWithFormat:@"可以分成 %ld %@。", (long)answer, context.answerUnit]);
-    if (!build && r > 0) write = [write stringByAppendingFormat:@"另外共同剩下的%@有 %ld %@。", item, (long)r, unit];
-    [self appendSettledKind:GroupingTeachingStepKindWriteAnswer title:@"把找到的數量寫下來" explanation:write];
+    if (remainder > 0) write = [write stringByAppendingFormat:@"另外共同剩下的%@有 %ld %@。", item, (long)remainder, unit];
+    GTAppend(steps, context, size, state, (GTStepDetails){.kind = GroupingTeachingStepKindWriteAnswer,
+        .title = @"把找到的數量寫下來", .explanation = write});
 
-    NSInteger grouped = GTSum(self.groups);
+    long grouped = (long)(total - remainder);
     NSString *verify = share
         ? [NSString stringWithFormat:@"%ld %@，每%@的%@有 %ld %@，共分了 %ld %@。",
-            (long)self.sequence.groupCount, group, group, item, (long)self.sequence.groupSize, unit, (long)grouped, unit]
+            (long)count, group, group, item, (long)size, unit, grouped, unit]
         : [NSString stringWithFormat:@"每%@的%@有 %ld %@，%ld %@合起來有 %ld %@。",
-            group, item, (long)self.sequence.groupSize, unit, (long)self.sequence.groupCount, group, (long)grouped, unit];
+            group, item, (long)size, unit, (long)count, group, grouped, unit];
     if (!build) verify = [verify stringByAppendingFormat:@"加上共同剩下的 %ld %@，正好是原來的%@ %ld %@。",
-        (long)r, unit, item, (long)self.sequence.total, unit];
-    [self appendSettledKind:GroupingTeachingStepKindVerify title:@"放回原來的題目檢查" explanation:verify];
-    [self appendSettledKind:GroupingTeachingStepKindCompletion title:@"回頭想一想"
-        explanation:@"可以回到題目，想想每一步為什麼這樣做；也可以重看剛才的步驟。"];
+        (long)remainder, unit, item, (long)total, unit];
+    GTAppend(steps, context, size, state, (GTStepDetails){.kind = GroupingTeachingStepKindVerify,
+        .title = @"放回原來的題目檢查", .explanation = verify});
+    GTAppend(steps, context, size, state, (GTStepDetails){.kind = GroupingTeachingStepKindCompletion,
+        .title = @"回頭想一想", .explanation = @"可以回到題目，想想每一步為什麼這樣做；也可以重看剛才的步驟。"});
+    return steps;
 }
-
-@end
 
 #pragma mark - Immutable views of a selected division action
-@interface GroupingTeachingAction ()
-@property (nonatomic, strong, readwrite) GroupingTeachingSequence *sequence;
-@property (nonatomic, assign, readwrite) NSInteger stepIndex;
-@property (nonatomic, assign, readwrite) NSInteger actionIndex;
-@property (nonatomic, assign, readwrite) NSInteger actionCount;
-@property (nonatomic, assign, readwrite, getter=isFullAction) BOOL fullAction;
-@property (nonatomic, assign, readwrite, getter=isRoundComplete) BOOL roundComplete;
-@property (nonatomic, strong, readwrite) GroupingTeachingStep *snapshot;
-@property (nonatomic, copy, readwrite) NSString *progressText;
-@property (nonatomic, copy, readwrite) NSArray<NSArray<NSNumber *> *> *groupIdentitiesBefore;
-@property (nonatomic, copy, readwrite) NSArray<NSArray<NSNumber *> *> *groupIdentitiesAfter;
-@end
-static NSArray<NSArray<NSNumber *> *> *GTIdentityCopy(NSArray<NSArray<NSNumber *> *> *groups) {
-    NSMutableArray *copy = [NSMutableArray arrayWithCapacity:groups.count];
-    for (NSArray *group in groups) [copy addObject:[group copy]];
-    return [copy copy];
+static NSArray<NSArray<NSNumber *> *> *GTGroupIdentities(NSArray<NSNumber *> *counts, NSInteger total, BOOL share) {
+    NSMutableArray *groups = [NSMutableArray arrayWithCapacity:counts.count];
+    NSInteger next = total - 1;
+    NSInteger stride = share ? -(NSInteger)counts.count : -1;
+    for (NSNumber *count in counts) {
+        NSInteger first = share ? total - 1 - (NSInteger)groups.count : next;
+        [groups addObject:GTNumbers(count.integerValue, first, stride)];
+        if (!share) next -= count.integerValue;
+    }
+    return [groups copy];
 }
-static NSArray<NSNumber *> *GTIdentityCounts(NSArray<NSArray<NSNumber *> *> *groups) {
-    NSMutableArray *counts = [NSMutableArray arrayWithCapacity:groups.count];
-    for (NSArray *group in groups) [counts addObject:@(group.count)];
-    return [counts copy];
-}
-@implementation GroupingTeachingAction
-- (instancetype)initPrivate { return [super init]; }
-+ (BOOL)hasDivisionAction:(GroupingTeachingSequence *)sequence index:(NSInteger)index {
-    if (!sequence.isSupported || index < 0 || index >= (NSInteger)sequence.steps.count) return NO;
+
+static GroupingTeachingStep *GTDivisionStep(GroupingTeachingSequence *sequence, NSInteger index) {
+    if (!sequence.isSupported || index < 0 || index >= (NSInteger)sequence.steps.count) return nil;
     GroupingTeachingStep *step = sequence.steps[index];
-    return step.kind == GroupingTeachingStepKindShareRound || step.kind == GroupingTeachingStepKindPackGroup;
+    return step.kind == GroupingTeachingStepKindShareRound || step.kind == GroupingTeachingStepKindPackGroup ? step : nil;
 }
+
+static NSString *GTActionProgress(GroupingTeachingStep *step, GroupingStoryContext *context, NSInteger actionIndex) {
+    if (step.kind == GroupingTeachingStepKindShareRound) {
+        NSNumber *round = step.groupCountsAfter.firstObject;
+        return actionIndex == NSNotFound
+            ? [NSString stringWithFormat:@"第 %@ 輪 · 每位再拿 1 %@", round, context.itemUnit]
+            : [NSString stringWithFormat:@"第 %@ 輪 · 第 %ld / %ld 位", round, (long)actionIndex + 1, (long)step.activeGroupIndices.count];
+    }
+    return [NSString stringWithFormat:@"第 %ld %@ · 每%@ %ld %@", step.activeGroupIndices.firstObject.longValue + 1,
+        context.groupName, context.groupName, (long)step.transferCount, context.itemUnit];
+}
+
+@implementation GroupingTeachingAction
+- (instancetype)initWithSequence:(GroupingTeachingSequence *)sequence stepIndex:(NSInteger)stepIndex
+                      actionIndex:(NSInteger)actionIndex snapshot:(GroupingTeachingStep *)snapshot
+                         progress:(NSString *)progress identitiesBefore:(NSArray<NSArray<NSNumber *> *> *)before {
+    self = [super init];
+    if (self) {
+        _sequence = sequence;
+        _stepIndex = stepIndex;
+        _actionIndex = actionIndex;
+        _actionCount = sequence.steps[stepIndex].activeGroupIndices.count;
+        _snapshot = snapshot;
+        _progressText = [progress copy];
+        NSInteger total = sequence.storedProblem.number1;
+        BOOL share = snapshot.kind == GroupingTeachingStepKindShareRound;
+        _groupIdentitiesBefore = before ?: GTGroupIdentities(snapshot.groupCountsBefore, total, share);
+        _groupIdentitiesAfter = GTGroupIdentities(snapshot.groupCountsAfter, total, share);
+    }
+    return self;
+}
+
+- (BOOL)isFullAction { return _actionIndex == NSNotFound; }
+- (BOOL)isRoundComplete { return _actionIndex == NSNotFound || _actionIndex + 1 == _actionCount; }
+
 + (NSArray<GroupingTeachingAction *> *)focusedActionsForSequence:(GroupingTeachingSequence *)sequence stepIndex:(NSInteger)index {
-    if (![self hasDivisionAction:sequence index:index]) return @[];
-    BOOL share = sequence.context.meaning == GroupingStoryMeaningShareEqually;
-    NSInteger pool = sequence.problem.number1;
-    NSMutableArray<NSMutableArray<NSNumber *> *> *groups = [NSMutableArray array];
-    NSMutableArray<GroupingTeachingAction *> *actions = [NSMutableArray array];
-    for (NSInteger stepIndex = 0; stepIndex <= index; stepIndex++) {
-        GroupingTeachingStep *step = sequence.steps[stepIndex];
-        while (groups.count < step.groupCountsAfter.count) [groups addObject:[NSMutableArray array]];
-        // The packing before-state does not contain the newly prepared empty bag.
-        NSArray *roundBeforeIDs = GTIdentityCopy([groups subarrayWithRange:NSMakeRange(0, step.groupCountsBefore.count)]);
-        NSInteger roundPoolBefore = pool;
-        for (NSNumber *active in step.activeGroupIndices) {
-            NSInteger groupIndex = active.integerValue;
-            NSArray *beforeIDs = GTIdentityCopy(groups);
-            NSInteger poolBefore = pool;
-            NSInteger targetCount = step.groupCountsAfter[groupIndex].integerValue;
-            while ((NSInteger)groups[groupIndex].count < targetCount) {
-                if (pool <= 0) return @[];
-                [groups[groupIndex] addObject:@(--pool)];
-            }
-            if (stepIndex != index) continue;
-            GroupingTeachingAction *action = [[self alloc] initPrivate];
-            action.sequence = sequence; action.stepIndex = index;
-            action.actionIndex = share ? actions.count : 0;
-            action.actionCount = share ? step.activeGroupIndices.count : 1;
-            action.fullAction = NO;
-            action.roundComplete = action.actionIndex + 1 == action.actionCount;
-            action.groupIdentitiesBefore = share ? beforeIDs : roundBeforeIDs;
-            action.groupIdentitiesAfter = GTIdentityCopy(groups);
-            GroupingTeachingStep *snapshot = [[GroupingTeachingStep alloc] initPrivate];
-            snapshot.kind = step.kind; snapshot.title = step.title;
-            snapshot.actionTitle = share ? [NSString stringWithFormat:@"第 %ld %@再拿 1 %@", (long)groupIndex + 1, sequence.context.groupName, sequence.context.itemUnit] : step.actionTitle;
-            snapshot.prompt = @""; snapshot.predictionKind = GroupingTeachingPredictionKindNone;
-            snapshot.groupCountsBefore = GTIdentityCounts(action.groupIdentitiesBefore);
-            snapshot.groupCountsAfter = GTIdentityCounts(action.groupIdentitiesAfter);
-            snapshot.poolCountBefore = @(share ? poolBefore : roundPoolBefore);
-            snapshot.poolCountAfter = @(pool);
-            snapshot.activeGroupIndices = @[active]; snapshot.transferCount = share ? 1 : step.transferCount;
-            snapshot.visibleAnswer = step.visibleAnswer; snapshot.visibleRemainder = step.visibleRemainder;
-            GroupingStoryContext *context = sequence.context;
-            if (share) {
-                NSInteger round = step.groupCountsAfter[groupIndex].integerValue;
-                action.progressText = [NSString stringWithFormat:@"第 %ld 輪 · 第 %ld / %ld 位", (long)round, (long)action.actionIndex + 1, (long)action.actionCount];
-                snapshot.explanation = [NSString stringWithFormat:@"這輪每%@只再拿 1 %@。現在給第 %ld %@；共同待分的%@從 %ld %@變成 %ld %@。%@", context.groupName, context.itemUnit, (long)groupIndex + 1, context.groupName, context.itemName, (long)poolBefore, context.itemUnit, (long)pool, context.itemUnit, action.roundComplete ? @"這輪分完了，大家的數量又一樣多。" : @"這輪還沒分完，其他人要等下一小步。"];
-                if (action.roundComplete) snapshot.explanation = [snapshot.explanation stringByAppendingString:step.explanation];
-            } else {
-                action.progressText = [NSString stringWithFormat:@"第 %ld %@ · 每%@ %ld %@", (long)groupIndex + 1, context.groupName, context.groupName, (long)step.transferCount, context.itemUnit];
-                snapshot.explanation = step.explanation;
-            }
-            snapshot.spokenExplanation = [NSString stringWithFormat:@"%@。%@", action.progressText, snapshot.explanation];
-            action.snapshot = snapshot;
-            [actions addObject:action];
+    GroupingTeachingStep *step = GTDivisionStep(sequence, index);
+    if (!step) return @[];
+    BOOL share = step.kind == GroupingTeachingStepKindShareRound;
+    GroupingStoryContext *context = sequence.context;
+    NSInteger transfer = share ? 1 : step.transferCount;
+    NSInteger count = (NSInteger)step.activeGroupIndices.count;
+    NSMutableArray<GroupingTeachingAction *> *actions = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<NSNumber *> *counts = [step.groupCountsBefore mutableCopy];
+    NSArray<NSNumber *> *beforeGroups = step.groupCountsBefore;
+    NSInteger pool = step.poolCountBefore.integerValue;
+    for (NSNumber *active in step.activeGroupIndices) {
+        NSInteger actionIndex = (NSInteger)actions.count, groupIndex = active.integerValue;
+        NSInteger previousPool = pool;
+        pool -= transfer;
+        NSNumber *target = step.groupCountsAfter[groupIndex];
+        if (share) counts[groupIndex] = target;
+        else [counts addObject:target];
+        NSString *progress = GTActionProgress(step, context, actionIndex);
+        NSString *action = step.actionTitle, *explanation = step.explanation;
+        if (share) {
+            long recipient = (long)groupIndex + 1;
+            NSString *group = context.groupName, *unit = context.itemUnit;
+            BOOL complete = actionIndex + 1 == count;
+            action = [NSString stringWithFormat:@"第 %ld %@再拿 1 %@", recipient, group, unit];
+            explanation = [NSString stringWithFormat:@"這輪每%@只再拿 1 %@。現在給第 %ld %@；共同待分的%@從 %ld %@變成 %ld %@。%@",
+                group, unit, recipient, group, context.itemName, (long)previousPool, unit, (long)pool, unit,
+                complete ? @"這輪分完了，大家的數量又一樣多。" : @"這輪還沒分完，其他人要等下一小步。"];
+            if (complete) explanation = [explanation stringByAppendingString:step.explanation];
         }
+        GTState after = {.groups = counts, .pool = @(pool), .answer = step.visibleAnswer, .remainder = step.visibleRemainder};
+        GTStepDetails details = {.kind = step.kind, .title = step.title, .action = action, .explanation = explanation,
+            .spoken = [NSString stringWithFormat:@"%@。%@", progress, explanation], .active = @[active], .transfer = transfer};
+        GroupingTeachingStep *snapshot = [[GroupingTeachingStep alloc] initWithGroupsBefore:beforeGroups
+            poolBefore:@(previousPool) after:after details:details];
+        [actions addObject:[[self alloc] initWithSequence:sequence stepIndex:index actionIndex:actionIndex
+            snapshot:snapshot progress:progress identitiesBefore:actions.lastObject.groupIdentitiesAfter]];
+        beforeGroups = snapshot.groupCountsAfter;
     }
     return [actions copy];
 }
+
 + (instancetype)fullActionForSequence:(GroupingTeachingSequence *)sequence stepIndex:(NSInteger)index {
-    NSArray<GroupingTeachingAction *> *focused = [self focusedActionsForSequence:sequence stepIndex:index];
-    if (!focused.count) return nil;
-    GroupingTeachingAction *first = focused.firstObject, *last = focused.lastObject;
-    GroupingTeachingAction *action = [[self alloc] initPrivate];
-    action.sequence = sequence; action.stepIndex = index; action.actionIndex = NSNotFound;
-    action.actionCount = focused.count; action.fullAction = YES; action.roundComplete = YES;
-    action.snapshot = sequence.steps[index];
-    action.groupIdentitiesBefore = first.groupIdentitiesBefore; action.groupIdentitiesAfter = last.groupIdentitiesAfter;
-    action.progressText = sequence.context.meaning == GroupingStoryMeaningShareEqually
-        ? [NSString stringWithFormat:@"第 %@ 輪 · 每位再拿 1 %@", action.snapshot.groupCountsAfter.firstObject, sequence.context.itemUnit]
-        : first.progressText;
-    return action;
+    GroupingTeachingStep *step = GTDivisionStep(sequence, index);
+    if (!step) return nil;
+    return [[self alloc] initWithSequence:sequence stepIndex:index actionIndex:NSNotFound
+        snapshot:step progress:GTActionProgress(step, sequence.context, NSNotFound) identitiesBefore:nil];
 }
 @end
 

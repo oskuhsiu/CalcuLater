@@ -47,6 +47,7 @@
 - (void)testMultiplicationSessionsCoverAllNineFactsExactlyOnce {
     NSSet<NSNumber *> *expected = [NSSet setWithArray:@[@1, @2, @3, @4, @5, @6, @7, @8, @9]];
     for (Lesson *catalogLesson in [LessonCatalog multiplicationLessons]) {
+        XCTAssertFalse(catalogLesson.usesWrittenMultiplication);
         SeededLesson *lesson = [self seededCopyOfLesson:catalogLesson seed:42];
         NSArray<ArithmeticProblem *> *session = [lesson generateSessionProblems];
         [self assertUniqueProblems:session count:9];
@@ -58,6 +59,34 @@
             [multipliers addObject:@(problem.number2)];
         }
         XCTAssertEqualObjects(multipliers, expected);
+    }
+}
+
+- (void)testGradeTwoMultiplicationIncludesNoCarryCarryAndZeroPlacePractice {
+    NSArray<Lesson *> *catalog = [LessonCatalog gradeTwoMultiplicationLessons];
+    XCTAssertEqualObjects([catalog valueForKey:@"lessonID"], (@[@"M21", @"M22"]));
+    for (Lesson *course in catalog) {
+        XCTAssertTrue(course.usesWrittenMultiplication);
+        BOOL twoDigitMultiplier = course.kind == LessonKindTwoDigitByTwoDigit;
+        SeededLesson *lesson = [self seededCopyOfLesson:course seed:2026];
+        NSArray<ArithmeticProblem *> *questions = [lesson generateSessionProblems];
+        [self assertUniqueProblems:questions count:10];
+        BOOL noCarry = NO, carry = NO, zeroPlace = NO;
+        for (ArithmeticProblem *problem in questions) {
+            NSInteger a = problem.number1, b = problem.number2;
+            NSInteger ones = b % 10, tens = b / 10;
+            XCTAssertEqualObjects(problem.operatorSymbol, @"×");
+            XCTAssertTrue(a >= 10 && a <= 99);
+            XCTAssertTrue(twoDigitMultiplier ? b >= 10 && b <= 99 : b >= 2 && b <= 9);
+            XCTAssertEqual(problem.answer, a * b);
+            noCarry |= a % 10 * ones < 10 && a * ones < 100 && a % 10 * tens < 10 && a * tens < 100
+                && (a * ones / 10) % 10 + (a * tens) % 10 < 10;
+            carry |= a % 10 * ones >= 10;
+            zeroPlace |= (twoDigitMultiplier ? b : a) % 10 == 0;
+        }
+        XCTAssertTrue(noCarry);
+        XCTAssertTrue(carry);
+        XCTAssertTrue(zeroPlace);
     }
 }
 
@@ -143,6 +172,7 @@
 - (void)testSessionBoundariesNeverImmediatelyRepeat {
     NSMutableArray<Lesson *> *catalog = [[LessonCatalog addSubLessons] mutableCopy];
     [catalog addObjectsFromArray:[LessonCatalog multiplicationLessons]];
+    [catalog addObjectsFromArray:[LessonCatalog gradeTwoMultiplicationLessons]];
     for (Lesson *catalogLesson in catalog) {
         Lesson *lesson = [self seededCopyOfLesson:catalogLesson seed:12345];
         NSString *previousKey = nil;
@@ -156,22 +186,6 @@
                 previousKey = key;
             }
         }
-    }
-}
-
-- (void)testLegacySingleProblemAPIConsumesTheSameCompleteDeck {
-    Lesson *lesson = [self seededCopyOfLesson:[LessonCatalog multiplicationLessons][6] seed:7];
-    NSString *previousKey = nil;
-    for (NSUInteger sessionIndex = 0; sessionIndex < 3; sessionIndex++) {
-        NSMutableSet<NSNumber *> *multipliers = [NSMutableSet set];
-        for (NSUInteger i = 0; i < 9; i++) {
-            ArithmeticProblem *problem = [lesson generateProblem];
-            NSString *key = [self keyForProblem:problem];
-            XCTAssertNotEqualObjects(key, previousKey);
-            previousKey = key;
-            [multipliers addObject:@(problem.number2)];
-        }
-        XCTAssertEqual(multipliers.count, 9);
     }
 }
 

@@ -34,35 +34,27 @@
 }
 
 - (void)play:(SoundEffect)effect {
-    BOOL audioOn = SettingsManager.sharedInstance.soundEffectsEnabled;
-    SystemSoundID soundID = 0;
-
+    static const SystemSoundID sounds[] = {
+        [SoundEffectCorrect] = 1057, [SoundEffectReveal] = 1104, [SoundEffectCheer] = 1025
+    };
     switch (effect) {
         case SoundEffectCorrect:
+        case SoundEffectCheer:
             [self.notificationFB notificationOccurred:UINotificationFeedbackTypeSuccess];
-            soundID = 1057;  // Tink — 乾淨短 ding
             break;
         case SoundEffectWrong:
             [self.notificationFB notificationOccurred:UINotificationFeedbackTypeWarning];
-            // 不放音，避免刺耳；只靠 haptic 警告
             break;
         case SoundEffectTap:
             [self.lightFB impactOccurred];
-            // 不放音，靠 haptic 即可
             break;
         case SoundEffectReveal:
             [self.softFB impactOccurred];
-            soundID = 1104;  // Tock — 軟敲擊
             break;
-        case SoundEffectCheer:
-            [self.notificationFB notificationOccurred:UINotificationFeedbackTypeSuccess];
-            soundID = 1025;  // 短鈴
-            break;
+        default:
+            return;
     }
-
-    if (soundID != 0 && audioOn) {
-        AudioServicesPlaySystemSound(soundID);
-    }
+    if (sounds[effect] && SettingsManager.sharedInstance.soundEffectsEnabled) AudioServicesPlaySystemSound(sounds[effect]);
 }
 
 @end

@@ -1,220 +1,193 @@
 #import "OperationTableViewController.h"
 #import "ChildUIKit.h"
-#import "SpeechManager.h"
 #import "DecorativeBackgroundView.h"
+#import "Lesson.h"
+#import "LessonProgressStore.h"
+#import "PracticeViewController.h"
+#import "SpeechManager.h"
 
-@interface OperationTableViewController ()
-@property (nonatomic, assign) OperationTableKind kind;
-@property (nonatomic, strong) UIScrollView *scroll;
+NSString *OperationTableTitle(OperationTableKind kind) {
+    return @[@"加法表", @"減法表", @"九九乘法表"][kind];
+}
+
+typedef struct {
+    NSInteger base, index, first, second, answer;
+} OperationTableRow;
+
+static OperationTableRow TableRow(OperationTableKind kind, NSInteger base, NSInteger index) {
+    NSInteger sum = base + index;
+    if (kind == OperationTableKindSubtraction) return (OperationTableRow){base, index, sum, base, index};
+    return (OperationTableRow){base, index, base, index, kind == OperationTableKindMultiplication ? base * index : sum};
+}
+
+static NSString *TableEquation(OperationTableRow row, OperationTableKind kind, BOOL spoken) {
+    static NSString *const symbols[] = {@"+", @"−", @"×"};
+    static NSString *const words[] = {@"加", @"減", @"乘"};
+    return [NSString stringWithFormat:spoken ? @"%ld %@ %ld 等於 %ld" : @"%ld %@ %ld = %ld",
+        (long)row.first, spoken ? words[kind] : symbols[kind], (long)row.second, (long)row.answer];
+}
+
+@interface OperationTableViewController () <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic) OperationTableKind kind;
+@property (nonatomic, strong) NSArray<Lesson *> *lessons;
+@property (nonatomic, strong) UITableView *table;
 @end
 
 @implementation OperationTableViewController
 
 - (instancetype)initWithKind:(OperationTableKind)kind {
     self = [super initWithNibName:nil bundle:nil];
-    if (self) { _kind = kind; }
+    if (self) _kind = kind;
     return self;
 }
 
-- (BOOL)isAddition { return self.kind == OperationTableKindAddition; }
+- (BOOL)isMultiplication {
+    return self.kind == OperationTableKindMultiplication;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    [DecorativeBackgroundView installInViewController:self theme:BackgroundThemeLessons];
+    if (self.isMultiplication) self.lessons = [LessonCatalog multiplicationLessons];
+    [DecorativeBackgroundView installInViewController:self theme:self.isMultiplication ? BackgroundThemeMultiplication : BackgroundThemeLessons];
+    self.title = OperationTableTitle(self.kind);
 
+    UINavigationBar *navigation = [[UINavigationBar alloc] init];
+    navigation.tintColor = ChildUI.brownText;
+    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:self.title];
+    __weak typeof(self) weakSelf = self;
+    UIAction *dismiss = [UIAction actionWithTitle:@"" image:[UIImage systemImageNamed:@"xmark.circle.fill"] identifier:nil
+        handler:^(UIAction *action) { [weakSelf dismissViewControllerAnimated:YES completion:nil]; }];
+    UIBarButtonItem *close = [[UIBarButtonItem alloc] initWithPrimaryAction:dismiss];
+    close.accessibilityLabel = @"關閉";
+    item.leftBarButtonItem = close;
+    [navigation setItems:@[item] animated:NO];
+
+    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.dataSource = self;
+    self.table.delegate = self;
+    self.table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    self.table.rowHeight = UITableViewAutomaticDimension;
+    self.table.estimatedRowHeight = 52;
+    [self.table registerClass:UITableViewCell.class forCellReuseIdentifier:@"Equation"];
+    [self.table registerClass:UITableViewHeaderFooterView.class forHeaderFooterViewReuseIdentifier:@"TableSection"];
+
+    UIStackView *stack = ChildStack(@[navigation, self.table], UILayoutConstraintAxisVertical, 0);
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
-    close.tintColor = ChildUI.brownText;
-    close.translatesAutoresizingMaskIntoConstraints = NO;
-    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:close];
-
-    UILabel *title = [[UILabel alloc] init];
-    title.text = self.isAddition ? @"加法表" : @"減法表";
-    title.font = [ChildUI roundedFontOfSize:24.0 weight:UIFontWeightBold];
-    title.textColor = ChildUI.brownText;
-    title.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:title];
-
-    self.scroll = [[UIScrollView alloc] init];
-    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.scroll];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [close.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
-        [close.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [close.widthAnchor constraintEqualToConstant:36],
-        [close.heightAnchor constraintEqualToConstant:36],
-
-        [title.topAnchor constraintEqualToAnchor:safe.topAnchor constant:14],
-        [title.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-
-        [self.scroll.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:16],
-        [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
-        [self.scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
-        [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
-    ]];
-
-    [self buildTable];
+    ChildMountView(stack, self.view, safe.topAnchor, safe, NSDirectionalEdgeInsetsZero);
 }
 
-- (void)buildTable {
-    UIView *content = [[UIView alloc] init];
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.scroll addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [content.topAnchor constraintEqualToAnchor:self.scroll.topAnchor],
-        [content.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor],
-        [content.trailingAnchor constraintEqualToAnchor:self.scroll.trailingAnchor],
-        [content.bottomAnchor constraintEqualToAnchor:self.scroll.bottomAnchor],
-        [content.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor],
-    ]];
-
-    UIView *prev = nil;
-    for (NSInteger a = 1; a <= 9; a++) {
-        UIView *section = [self sectionForBase:a];
-        section.translatesAutoresizingMaskIntoConstraints = NO;
-        [content addSubview:section];
-        [NSLayoutConstraint activateConstraints:@[
-            [section.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
-            [section.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16],
-        ]];
-        if (prev) {
-            [section.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:14].active = YES;
-        } else {
-            [section.topAnchor constraintEqualToAnchor:content.topAnchor constant:8].active = YES;
-        }
-        prev = section;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    for (NSInteger section = 0; section < (NSInteger)self.lessons.count; section++) {
+        UITableViewHeaderFooterView *header = [self.table headerViewForSection:section];
+        if (header) [self configureHeader:header section:section];
     }
-    if (prev) {
-        [prev.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24].active = YES;
-    }
-}
-
-/// base = 加法的被加數 / 減法的減數（1..9）。
-- (UIView *)sectionForBase:(NSInteger)base {
-    UIView *card = [[UIView alloc] init];
-    card.backgroundColor = ChildUI.creamBackground;
-    card.layer.cornerRadius = 20.0;
-    [ChildUI applySoftShadowOnLayer:card.layer];
-
-    UILabel *header = [[UILabel alloc] init];
-    header.text = self.isAddition
-        ? [NSString stringWithFormat:@"%ld 的加法", (long)base]
-        : [NSString stringWithFormat:@"減 %ld", (long)base];
-    header.font = [ChildUI roundedFontOfSize:22.0 weight:UIFontWeightBold];
-    header.textColor = ChildUI.brownText;
-    header.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:header];
-
-    // 「唸整段」：一次把整段（一串）讀完。
-    ChildButton *chantAll = [ChildButton buttonWithTitle:@"🔊 唸整段"
-                                         backgroundColor:ChildUI.skyBlue];
-    chantAll.titleLabel.font = [ChildUI roundedFontOfSize:16.0 weight:UIFontWeightSemibold];
-    chantAll.translatesAutoresizingMaskIntoConstraints = NO;
-    chantAll.tag = base;
-    chantAll.accessibilityLabel = [NSString stringWithFormat:@"%@，整段朗讀", header.text];
-    [chantAll addTarget:self action:@selector(chantSectionTapped:) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:chantAll];
-
-    // 各列算式（可單獨點按朗讀）
-    UIStackView *rows = [[UIStackView alloc] init];
-    rows.axis = UILayoutConstraintAxisVertical;
-    rows.spacing = 4;
-    rows.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:rows];
-    for (NSInteger n = 1; n <= 9; n++) {
-        UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
-        row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-        NSString *txt = [NSString stringWithFormat:@"%@  🔊", [self displayForBase:base index:n]];
-        [row setTitle:txt forState:UIControlStateNormal];
-        row.titleLabel.font = [ChildUI roundedMonoFontOfSize:22.0 weight:UIFontWeightMedium];
-        [row setTitleColor:ChildUI.brownText forState:UIControlStateNormal];
-        row.tag = base * 100 + n;
-        row.accessibilityLabel = [NSString stringWithFormat:@"%@，點按朗讀",
-                                  [self spokenForBase:base index:n]];
-        [row addTarget:self action:@selector(rowTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [rows addArrangedSubview:row];
-    }
-
-    [NSLayoutConstraint activateConstraints:@[
-        [header.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [header.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
-
-        [chantAll.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [chantAll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
-        [chantAll.leadingAnchor constraintGreaterThanOrEqualToAnchor:header.trailingAnchor constant:10],
-        [chantAll.heightAnchor constraintEqualToConstant:40],
-        [chantAll.widthAnchor constraintEqualToConstant:120],
-
-        [rows.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
-        [rows.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
-        [rows.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
-        [rows.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18],
-    ]];
-
-    return card;
-}
-
-#pragma mark - Formatting
-
-/// 顯示用算式（橫式），減法用 U+2212 較粗的減號。
-- (NSString *)displayForBase:(NSInteger)base index:(NSInteger)n {
-    if (self.isAddition) {
-        return [NSString stringWithFormat:@"%ld + %ld = %ld", (long)base, (long)n, (long)(base + n)];
-    }
-    NSInteger minuend = base + n;  // 被減數
-    return [NSString stringWithFormat:@"%ld − %ld = %ld", (long)minuend, (long)base, (long)n];
-}
-
-/// 朗讀用字串（中文唸法）。zh 嗓音可正確把阿拉伯數字讀成國語。
-- (NSString *)spokenForBase:(NSInteger)base index:(NSInteger)n {
-    if (self.isAddition) {
-        return [NSString stringWithFormat:@"%ld 加 %ld 等於 %ld", (long)base, (long)n, (long)(base + n)];
-    }
-    NSInteger minuend = base + n;
-    return [NSString stringWithFormat:@"%ld 減 %ld 等於 %ld", (long)minuend, (long)base, (long)n];
-}
-
-#pragma mark - Speech
-
-- (void)rowTapped:(UIButton *)btn {
-    NSInteger base = btn.tag / 100;
-    NSInteger n = btn.tag % 100;
-    if (base < 1 || base > 9 || n < 1 || n > 9) return;
-    [[SpeechManager sharedInstance] speak:[self spokenForBase:base index:n]];
-    [self bounce:btn];
-}
-
-/// 一次唸整段：把該段 9 列接成「一串」，用「，」分隔讓嗓音自然停頓。
-- (void)chantSectionTapped:(UIButton *)btn {
-    NSInteger base = btn.tag;
-    if (base < 1 || base > 9) return;
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (NSInteger n = 1; n <= 9; n++) {
-        [parts addObject:[self spokenForBase:base index:n]];
-    }
-    [[SpeechManager sharedInstance] speak:[parts componentsJoinedByString:@"，"]];
-    [self bounce:btn];
-}
-
-- (void)bounce:(UIView *)v {
-    [UIView animateWithDuration:0.10 animations:^{ v.transform = CGAffineTransformMakeScale(0.96, 0.96); }];
-    [UIView animateWithDuration:0.25 delay:0.10 usingSpringWithDamping:0.5 initialSpringVelocity:0.4
-                        options:0 animations:^{ v.transform = CGAffineTransformIdentity; } completion:nil];
-}
-
-#pragma mark - Nav
-
-- (void)closeTapped {
-    [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    [[SpeechManager sharedInstance] stop];  // 離開畫面就停止朗讀
+    [SpeechManager.sharedInstance stop];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.isMultiplication ? self.lessons.count : 9;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return 10;
+}
+
+- (NSString *)titleForSection:(NSInteger)section {
+    if (self.isMultiplication) return self.lessons[section].title;
+    return [NSString stringWithFormat:self.kind == OperationTableKindAddition ? @"%ld 的加法" : @"減 %ld", (long)section + 1];
+}
+
+- (void)configureHeader:(UITableViewHeaderFooterView *)header section:(NSInteger)section {
+    UIListContentConfiguration *content = UIListContentConfiguration.prominentInsetGroupedHeaderConfiguration;
+    content.text = [self titleForSection:section];
+    content.textProperties.color = ChildUI.brownText;
+    if (self.isMultiplication) {
+        NSInteger storedStars = [LessonProgressStore.sharedInstance starsForLessonID:self.lessons[section].lessonID];
+        NSInteger stars = MIN(3, MAX(0, storedStars));
+        content.secondaryText = @[@"☆☆☆", @"★☆☆", @"★★☆", @"★★★"][stars];
+        content.secondaryTextProperties.color = ChildUI.brownText;
+        content.prefersSideBySideTextAndSecondaryText = YES;
+        header.accessibilityValue = [NSString stringWithFormat:@"練習星星，%ld 顆，共 3 顆", (long)stars];
+    }
+    header.contentConfiguration = content;
+    header.isAccessibilityElement = YES;
+    header.accessibilityTraits = UIAccessibilityTraitHeader;
+    header.accessibilityLabel = content.text;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    UITableViewHeaderFooterView *header = [tableView dequeueReusableHeaderFooterViewWithIdentifier:@"TableSection"];
+    [self configureHeader:header section:section];
+    return header;
+}
+
+- (OperationTableRow)rowAtIndexPath:(NSIndexPath *)path {
+    NSInteger base = self.isMultiplication ? self.lessons[path.section].multiplicationFactor : path.section + 1;
+    return TableRow(self.kind, base, path.row + self.isMultiplication);
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Equation" forIndexPath:indexPath];
+    UIListContentConfiguration *content = cell.defaultContentConfiguration;
+    OperationTableRow row = [self rowAtIndexPath:indexPath];
+    if (row.index >= 1 && row.index <= 9) {
+        content.text = TableEquation(row, self.kind, NO);
+        content.textProperties.font = [ChildUI scaledRoundedMonoFontOfSize:22 weight:UIFontWeightMedium textStyle:UIFontTextStyleBody maximumPointSize:36];
+        cell.accessibilityLabel = [TableEquation(row, self.kind, YES) stringByAppendingString:@"，點按朗讀"];
+    } else {
+        content.text = self.isMultiplication ? @"練習這一段" : @"唸整段";
+        cell.accessibilityLabel = self.isMultiplication ? content.text :
+            [[self titleForSection:indexPath.section] stringByAppendingString:@"，整段朗讀"];
+    }
+    content.image = [UIImage systemImageNamed:row.index == 10 ? @"play.fill" : @"speaker.wave.2.fill"];
+    content.imageProperties.tintColor = ChildUI.calmGreen;
+    content.textProperties.color = ChildUI.brownText;
+    content.textProperties.adjustsFontForContentSizeCategory = YES;
+    content.textProperties.numberOfLines = 0;
+    content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
+    cell.contentConfiguration = content;
+    cell.accessibilityTraits = UIAccessibilityTraitButton;
+    return cell;
+}
+
+static NSString *TableSpokenNumber(NSInteger number) {
+    static NSString *const digits[] = {@"零", @"一", @"二", @"三", @"四", @"五", @"六", @"七", @"八", @"九"};
+    if (number < 10) return digits[number];
+    if (number == 10) return @"一十";
+    NSString *tens = number < 20 ? @"" : digits[number / 10];
+    NSString *ones = number % 10 ? digits[number % 10] : @"";
+    return [NSString stringWithFormat:@"%@十%@", tens, ones];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    OperationTableRow row = [self rowAtIndexPath:indexPath];
+    if (row.index == 10) {
+        PracticeViewController *practice = [[PracticeViewController alloc] initWithKind:PracticeKindLesson
+                                                                                lesson:self.lessons[indexPath.section]
+                                                                                 grade:1];
+        practice.modalPresentationStyle = UIModalPresentationFullScreen;
+        [self presentViewController:practice animated:YES completion:nil];
+        return;
+    }
+    NSString *spoken;
+    if (row.index == 0) {
+        NSMutableArray<NSString *> *equations = [NSMutableArray arrayWithCapacity:9];
+        for (NSInteger n = 1; n <= 9; n++) [equations addObject:TableEquation(TableRow(self.kind, row.base, n), self.kind, YES)];
+        spoken = [equations componentsJoinedByString:@"，"];
+    } else if (self.isMultiplication) {
+        spoken = [NSString stringWithFormat:@"%@ %@ %@%@", TableSpokenNumber(row.first), TableSpokenNumber(row.second),
+                  row.answer < 10 ? @"得 " : @"", TableSpokenNumber(row.answer)];
+    } else {
+        spoken = TableEquation(row, self.kind, YES);
+    }
+    [SpeechManager.sharedInstance speak:spoken];
 }
 
 @end

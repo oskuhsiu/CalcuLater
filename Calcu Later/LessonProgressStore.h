@@ -9,7 +9,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property (class, nonatomic, readonly) LessonProgressStore *sharedInstance;
 
 - (NSInteger)starsForLessonID:(NSString *)lessonID;          // 0..3
-- (BOOL)isCompletedLessonID:(NSString *)lessonID;
 - (void)recordLessonID:(NSString *)lessonID correct:(NSInteger)correct outOf:(NSInteger)total;
 
 @end

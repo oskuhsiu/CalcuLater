@@ -2,7 +2,15 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface ArithmeticProblem : NSObject
+typedef NS_ENUM(NSUInteger, ArithmeticOperation) {
+    ArithmeticOperationAdd,
+    ArithmeticOperationSubtract,
+    ArithmeticOperationMultiply,
+    ArithmeticOperationDivide,
+    ArithmeticOperationUnknown
+};
+
+@interface ArithmeticProblem : NSObject <NSCopying>
 
 @property (nonatomic, assign) NSInteger number1;
 @property (nonatomic, assign) NSInteger number2;
@@ -26,7 +34,17 @@ NS_ASSUME_NONNULL_BEGIN
                         number2:(NSInteger)number2
                        operator:(NSString *)operatorSymbol
                          answer:(NSInteger)answer;
+- (instancetype)initWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operation:(ArithmeticOperation)operation;
 
 @end
+
+ArithmeticOperation ArithmeticOperationForSymbol(NSString * _Nullable symbol);
+static inline NSInteger ArithmeticUnitsDigit(NSInteger value) { return value % 10; }
+NSUInteger ArithmeticDigitCount(NSUInteger value);
+NSArray<NSNumber *> *ArithmeticDigits(NSUInteger value, NSUInteger width, BOOL unitsFirst);
+NSString * _Nullable ArithmeticPlaceName(NSInteger place);
+NSString * _Nullable ArithmeticUnitName(NSInteger place);
+NSString *ArithmeticOperatorGlyph(NSString *operation);
+NSString *ArithmeticEquation(NSInteger first, NSString *operation, NSInteger second, NSString *result);
 
 NS_ASSUME_NONNULL_END

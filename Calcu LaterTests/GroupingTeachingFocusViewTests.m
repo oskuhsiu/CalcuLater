@@ -54,7 +54,7 @@
     GroupingStoryContext *context = [[GroupingStoryContext alloc] initWithMeaning:share ? GroupingStoryMeaningShareEqually : GroupingStoryMeaningMakeGroupsOf
         itemName:@"糖果" itemUnit:@"顆" groupName:share ? @"個小朋友" : @"包" answerUnit:share ? @"顆" : @"包"];
     WordProblem *story = [[WordProblem alloc] initWithStory:@"原來的故事" templateID:@"focus-native-components" grade:3 number1:23 number2:4 operator:@"÷" answer:5 unit:context.answerUnit
-        missingAddend:NO missingSubtrahend:NO missingMinuend:NO remainder:3 number3:0 operator2:nil intermediate:0 isFractionAnswer:NO answerNumerator:0 answerDenominator:0 groupingContext:context strategyText:@"照原來的規則。"];
+        details:(WordProblemDetails){.remainder = 3, .groupingContext = context, .strategyText = @"照原來的規則。"}];
     return [GroupingTeachingSequence sequenceForWordProblem:story];
 }
 - (GroupingTeachingAction *)actionSharing:(BOOL)share last:(BOOL)last full:(BOOL)full {

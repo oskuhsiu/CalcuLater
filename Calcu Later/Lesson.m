@@ -1,18 +1,27 @@
 #import "Lesson.h"
 #import "ArithmeticProblem.h"
 
-@interface Lesson ()
-@property (nonatomic, copy, readwrite) NSString *lessonID;
-@property (nonatomic, copy, readwrite) NSString *title;
-@property (nonatomic, copy, readwrite) NSString *iconName;
-@property (nonatomic, assign, readwrite) LessonKind kind;
-@property (nonatomic, assign, readwrite) NSInteger questionCount;
-@property (nonatomic, assign, readwrite) NSInteger multiplicationFactor;
-@property (nonatomic, strong) NSMutableArray<ArithmeticProblem *> *pendingProblems;
-@property (nonatomic, copy) NSString *lastProblemKey;
-@end
+typedef struct {
+    NSInteger first, second;
+    unsigned remaining;
+} LessonGroup;
 
-@implementation Lesson
+typedef struct {
+    NSInteger first, second;
+    BOOL present;
+} LessonOperands;
+
+static BOOL SameOperands(ArithmeticProblem *problem, LessonOperands previous) {
+    return previous.present && problem.number1 == previous.first && problem.number2 == previous.second;
+}
+
+static LessonGroup Group(NSInteger first, NSInteger second, NSUInteger count) {
+    return (LessonGroup){first, second, (1u << count) - 1};
+}
+
+@implementation Lesson {
+    LessonOperands _previousProblem;
+}
 
 - (instancetype)initWithID:(NSString *)lessonID
                      title:(NSString *)title
@@ -42,172 +51,164 @@
     }
 }
 
-- (NSString *)keyForProblem:(ArithmeticProblem *)problem {
-    return [NSString stringWithFormat:@"%ld%@%ld", (long)problem.number1,
-            problem.operatorSymbol, (long)problem.number2];
+- (BOOL)usesWrittenMultiplication {
+    return self.kind == LessonKindTwoDigitByOneDigit || self.kind == LessonKindTwoDigitByTwoDigit;
 }
 
-/// 先列出合法題目，再從題組抽取；不以重抽次數碰運氣，亦不偏袒 +0。
-- (NSArray<ArithmeticProblem *> *)candidateProblems {
-    NSMutableArray<ArithmeticProblem *> *problems = [NSMutableArray array];
-    switch (self.kind) {
-        case LessonKindAddSimple: {
-            NSInteger upper = [self.lessonID isEqualToString:@"L1"] ? 5 : 10;
-            for (NSInteger a = 1; a <= upper; a++) {
-                for (NSInteger b = 0; b <= upper - a; b++) {
-                    [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:a number2:b
-                                                                            operator:@"+" answer:a + b]];
-                }
-            }
-            break;
-        }
-        case LessonKindSubSimple: {
-            // 「10 以內」包括從 10 減去個位數；也保留減 0 與減掉全部的概念。
-            for (NSInteger a = 1; a <= 10; a++) {
-                for (NSInteger b = 0; b <= a; b++) {
-                    [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:a number2:b
-                                                                            operator:@"-" answer:a - b]];
-                }
-            }
-            break;
-        }
-        case LessonKindMakeTen: {
-            for (NSInteger a = 2; a <= 9; a++) {
-                for (NSInteger b = 11 - a; b <= 9; b++) {
-                    [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:a number2:b
-                                                                            operator:@"+" answer:a + b]];
-                }
-            }
-            break;
-        }
-        case LessonKindBreakTen: {
-            for (NSInteger a = 11; a <= 18; a++) {
-                for (NSInteger b = a % 10 + 1; b <= 9; b++) {
-                    [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:a number2:b
-                                                                            operator:@"-" answer:a - b]];
-                }
-            }
-            break;
-        }
-        case LessonKindMultiplication: {
-            NSInteger m = self.multiplicationFactor;
-            for (NSInteger n = 1; n <= 9; n++) {
-                [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:m number2:n
-                                                                        operator:@"×" answer:m * n]];
-            }
-            break;
-        }
+- (NSMutableArray<ArithmeticProblem *> *)gradeTwoBatchWithCount:(NSUInteger)count {
+    BOOL twoDigitMultiplier = self.kind == LessonKindTwoDigitByTwoDigit;
+    NSUInteger lowestMultiplier = twoDigitMultiplier ? 10 : 2;
+    NSUInteger multiplierCount = twoDigitMultiplier ? 90 : 8;
+    NSUInteger domainSize = 90 * multiplierCount;
+    NSUInteger target = MIN(count, domainSize);
+    NSMutableArray<ArithmeticProblem *> *problems = [NSMutableArray arrayWithCapacity:target];
+    NSUInteger anchors[3], anchorCount = target >= 3 ? 3 : 0;
+    if (anchorCount) {
+        NSInteger withoutCarry = 11 + 10 * [self randomBelow:2] + [self randomBelow:2];
+        NSInteger withCarry = 13 + 10 * [self randomBelow:9] + [self randomBelow:7];
+        NSInteger withZero = twoDigitMultiplier ? 10 + [self randomBelow:90] : 10 + 10 * [self randomBelow:9];
+        NSInteger first[] = {withoutCarry, withCarry, withZero};
+        NSInteger second[] = {
+            twoDigitMultiplier ? 11 + 10 * [self randomBelow:2] + [self randomBelow:2] : 2 + [self randomBelow:3],
+            (twoDigitMultiplier ? 16 + 10 * [self randomBelow:9] : 6) + [self randomBelow:4],
+            twoDigitMultiplier ? 10 + 10 * [self randomBelow:9] : 2 + [self randomBelow:8]
+        };
+        for (NSUInteger i = 0; i < anchorCount; i++) anchors[i] = (first[i] - 10) * multiplierCount + second[i] - lowestMultiplier;
     }
+
+    uint16_t used[MAX(1, target)];
+    for (NSUInteger drawn = 0; drawn < target; drawn++) {
+        BOOL anchor = drawn < anchorCount;
+        NSUInteger rank = anchor ? anchors[drawn] : [self randomBelow:(uint32_t)(domainSize - drawn)];
+        NSUInteger start = 0;
+        while (start < drawn && used[start] <= rank + (anchor ? 0 : start)) start++;
+        NSUInteger index = rank + (anchor ? 0 : start);
+        memmove(used + start + 1, used + start, (drawn - start) * sizeof(*used));
+        used[start] = (uint16_t)index;
+        NSInteger first = 10 + index / multiplierCount;
+        NSInteger second = lowestMultiplier + index % multiplierCount;
+        [problems addObject:[[ArithmeticProblem alloc] initWithNumber1:first number2:second operation:ArithmeticOperationMultiply]];
+    }
+    [self shuffle:problems];
     return problems;
 }
 
-/// 輪流取各組一題，不讓候選組合較多的大數完全淹沒小數。
-- (NSArray<ArithmeticProblem *> *)balancedSelectionFrom:(NSArray<ArithmeticProblem *> *)pool
-                                                  count:(NSUInteger)count {
-    NSMutableDictionary<NSNumber *, NSMutableArray<ArithmeticProblem *> *> *groups = [NSMutableDictionary dictionary];
-    for (ArithmeticProblem *problem in pool) {
-        NSInteger value = self.kind == LessonKindAddSimple ? problem.answer : problem.number1;
-        if (self.kind == LessonKindMultiplication) value = problem.number2;
-        NSNumber *key = @(value);
-        if (!groups[key]) groups[key] = [NSMutableArray array];
-        [groups[key] addObject:problem];
+- (NSMutableArray<ArithmeticProblem *> *)balancedBatchWithCount:(NSUInteger)count after:(LessonOperands)previous {
+    LessonGroup groups[9];
+    NSUInteger groupCount = 0;
+    NSInteger boundaryCount = 0;
+    BOOL subtraction = self.kind == LessonKindSubSimple, fromTotal = self.kind == LessonKindAddSimple;
+    ArithmeticOperation operation = ArithmeticOperationAdd;
+    switch (self.kind) {
+        case LessonKindAddSimple:
+        case LessonKindSubSimple:
+            if (subtraction) operation = ArithmeticOperationSubtract;
+            boundaryCount = fromTotal && [self.lessonID isEqualToString:@"L1"] ? 5 : 10;
+            for (NSInteger size = 1; size < boundaryCount; size++) {
+                groups[groupCount++] = fromTotal ? Group(1, size, size) : Group(size + 1, 1, size);
+            }
+            break;
+        case LessonKindMakeTen:
+            for (NSInteger first = 2; first <= 9; first++) groups[groupCount++] = Group(first, 11 - first, first - 1);
+            break;
+        case LessonKindBreakTen:
+            operation = ArithmeticOperationSubtract;
+            for (NSInteger first = 11; first <= 18; first++) groups[groupCount++] = Group(first, first - 9, 19 - first);
+            break;
+        case LessonKindMultiplication:
+            operation = ArithmeticOperationMultiply;
+            for (NSInteger second = 1; second <= 9; second++) groups[groupCount++] = Group(self.multiplicationFactor, second, 1);
+            break;
+        default:
+            return [NSMutableArray array];
     }
-    NSMutableArray<NSNumber *> *keys = [[groups.allKeys sortedArrayUsingSelector:@selector(compare:)] mutableCopy];
-    [self shuffle:keys];
-    // 每堂內建減法課都練到從 10 減，不只是把 10 放進可能抽中的大題庫。
-    if (self.kind == LessonKindSubSimple && [keys containsObject:@10]) {
-        [keys removeObject:@10];
-        [keys insertObject:@10 atIndex:0];
-    }
-    NSMutableArray<ArithmeticProblem *> *selected = [NSMutableArray array];
-    NSUInteger target = MIN(count, pool.count);
-    while (selected.count < target) {
-        for (NSNumber *key in keys) {
-            NSMutableArray<ArithmeticProblem *> *group = groups[key];
-            if (group.count == 0) continue;
-            NSUInteger index = [self randomBelow:(uint32_t)group.count];
-            [selected addObject:group[index]];
-            [group removeObjectAtIndex:index];
-            if (selected.count == target) break;
+
+    LessonGroup firstGroup = groups[0], nextGroup = groups[1];
+    NSInteger pickedZero = 0, pickedAll = 0;
+    NSMutableArray<ArithmeticProblem *> *batch = [NSMutableArray array];
+    if (count >= 5 && boundaryCount) {
+        pickedZero = 1 + [self randomBelow:(uint32_t)boundaryCount];
+        [batch addObject:[[ArithmeticProblem alloc] initWithNumber1:pickedZero number2:0 operation:operation]];
+        if (subtraction) {
+            pickedAll = 1 + [self randomBelow:(uint32_t)boundaryCount];
+            [batch addObject:[[ArithmeticProblem alloc] initWithNumber1:pickedAll number2:pickedAll operation:operation]];
         }
     }
-    return selected;
-}
-
-- (NSMutableArray<ArithmeticProblem *> *)balancedBatchWithCount:(NSUInteger)count {
-    NSArray<ArithmeticProblem *> *candidates = [self candidateProblems];
-    NSMutableArray<ArithmeticProblem *> *core = [NSMutableArray array];
-    NSMutableArray<ArithmeticProblem *> *zero = [NSMutableArray array];
-    NSMutableArray<ArithmeticProblem *> *takeAll = [NSMutableArray array];
-    for (ArithmeticProblem *problem in candidates) {
-        if (problem.number2 == 0) [zero addObject:problem];
-        else if (self.kind == LessonKindSubSimple && problem.answer == 0) [takeAll addObject:problem];
-        else [core addObject:problem];
+    for (NSUInteger remaining = groupCount; remaining > 1; remaining--) {
+        NSUInteger chosen = [self randomBelow:(uint32_t)remaining];
+        LessonGroup last = groups[remaining - 1];
+        groups[remaining - 1] = groups[chosen];
+        groups[chosen] = last;
     }
-
-    NSMutableArray<ArithmeticProblem *> *batch = [NSMutableArray array];
-    // 內建十題課：加 0／減 0 各至多一題，減掉全部亦只保留一題。
-    if (count >= 5 && zero.count > 0) {
-        [batch addObject:zero[[self randomBelow:(uint32_t)zero.count]]];
+    if (subtraction) {
+        NSUInteger index = 0;
+        while (groups[index].first != 10) index++;
+        LessonGroup fromTen = groups[index];
+        memmove(groups + 1, groups, index * sizeof(*groups));
+        groups[0] = fromTen;
     }
-    if (count >= 5 && takeAll.count > 0) {
-        [batch addObject:takeAll[[self randomBelow:(uint32_t)takeAll.count]]];
-    }
-    [batch addObjectsFromArray:[self balancedSelectionFrom:core count:count - batch.count]];
+    do {
+        NSUInteger priorCount = batch.count;
+        for (NSUInteger i = 0; i < groupCount && batch.count < count; i++) {
+            LessonGroup *group = &groups[i];
+            unsigned choices = group->remaining;
+            if (!choices) continue;
+            NSUInteger rank = [self randomBelow:(uint32_t)__builtin_popcount(choices)];
+            while (rank--) choices &= choices - 1;
+            NSInteger offset = __builtin_ctz(choices);
+            group->remaining &= ~(1u << offset);
+            [batch addObject:[[ArithmeticProblem alloc] initWithNumber1:group->first + (fromTotal ? offset : 0)
+                number2:group->second + (fromTotal ? -offset : offset) operation:operation]];
+        }
+        if (batch.count == priorCount) break;
+    } while (batch.count < count);
 
-    // 自訂題數超過核心題庫時，先用完其餘邊界題，再讓下一批開始重用。
-    if (batch.count < count) {
-        NSMutableArray<ArithmeticProblem *> *remaining = [candidates mutableCopy];
-        [remaining removeObjectsInArray:batch];
+    if (batch.count < count && boundaryCount) {
+        NSMutableArray<ArithmeticProblem *> *remaining = [NSMutableArray array];
+        for (NSInteger first = 1; first <= boundaryCount; first++) {
+            if (first != pickedZero) [remaining addObject:[[ArithmeticProblem alloc] initWithNumber1:first number2:0 operation:operation]];
+            if (subtraction && first != pickedAll) {
+                [remaining addObject:[[ArithmeticProblem alloc] initWithNumber1:first number2:first operation:operation]];
+            }
+        }
         [self shuffle:remaining];
         NSUInteger needed = MIN(count - batch.count, remaining.count);
         [batch addObjectsFromArray:[remaining subarrayWithRange:NSMakeRange(0, needed)]];
     }
     [self shuffle:batch];
+    if (batch.count == 1 && SameOperands(batch.firstObject, previous)) {
+        if (boundaryCount) firstGroup = Group(1, 0, 2);
+        if (firstGroup.first == previous.first && firstGroup.second == previous.second) {
+            if (firstGroup.remaining > 1) firstGroup.second++;
+            else firstGroup = nextGroup;
+        }
+        batch[0] = [[ArithmeticProblem alloc] initWithNumber1:firstGroup.first number2:firstGroup.second operation:operation];
+    }
     return batch;
 }
 
 - (NSArray<ArithmeticProblem *> *)generateSessionProblems {
-    [self.pendingProblems removeAllObjects];
     NSMutableArray<ArithmeticProblem *> *session = [NSMutableArray array];
     NSUInteger target = (NSUInteger)MAX(0, self.questionCount);
-    NSString *previousKey = self.lastProblemKey;
+    LessonOperands previous = _previousProblem;
+    BOOL written = self.usesWrittenMultiplication;
     while (session.count < target) {
-        NSMutableArray<ArithmeticProblem *> *batch = [self balancedBatchWithCount:target - session.count];
+        NSUInteger remaining = target - session.count;
+        NSMutableArray<ArithmeticProblem *> *batch = written ? [self gradeTwoBatchWithCount:remaining]
+            : [self balancedBatchWithCount:remaining after:previous];
         if (batch.count == 0) break;
-        if ([[self keyForProblem:batch.firstObject] isEqualToString:previousKey]) {
-            if (batch.count > 1) {
-                [batch exchangeObjectAtIndex:0 withObjectAtIndex:1];
-            } else {
-                // 自訂單題課程無法交換位置，改選另一題；內建課程不需走這個分支。
-                for (ArithmeticProblem *alternative in [self candidateProblems]) {
-                    if (![[self keyForProblem:alternative] isEqualToString:previousKey]) {
-                        batch[0] = alternative;
-                        break;
-                    }
-                }
+        if (SameOperands(batch.firstObject, previous)) {
+            if (batch.count > 1) [batch exchangeObjectAtIndex:0 withObjectAtIndex:1];
+            else {
+                NSInteger first = previous.first == 99 ? 10 : previous.first + 1;
+                batch[0] = [[ArithmeticProblem alloc] initWithNumber1:first number2:previous.second operation:ArithmeticOperationMultiply];
             }
         }
         [session addObjectsFromArray:batch];
-        previousKey = [self keyForProblem:batch.lastObject];
+        previous = (LessonOperands){batch.lastObject.number1, batch.lastObject.number2, YES};
     }
-    if (session.count > 0) self.lastProblemKey = previousKey;
+    _previousProblem = previous;
     return [session copy];
-}
-
-- (ArithmeticProblem *)generateProblem {
-    if (self.pendingProblems.count == 0) {
-        self.pendingProblems = [[self generateSessionProblems] mutableCopy];
-    }
-    if (self.pendingProblems.count == 0) {
-        // 即使自訂課程題數為 0，舊單題 API 仍維持回傳合法題目的契約。
-        return [self balancedBatchWithCount:1].firstObject
-            ?: [[ArithmeticProblem alloc] initWithNumber1:1 number2:1 operator:@"+" answer:2];
-    }
-    ArithmeticProblem *problem = self.pendingProblems.firstObject;
-    [self.pendingProblems removeObjectAtIndex:0];
-    self.lastProblemKey = [self keyForProblem:problem];
-    return problem;
 }
 
 @end
@@ -242,6 +243,15 @@
                                   multiplicationFactor:i]];
     }
     return [result copy];
+}
+
++ (NSArray<Lesson *> *)gradeTwoMultiplicationLessons {
+    return @[
+        [[Lesson alloc] initWithID:@"M21" title:@"兩位數 × 一位數" iconName:@"multiply.circle.fill"
+            kind:LessonKindTwoDigitByOneDigit questionCount:10 multiplicationFactor:0],
+        [[Lesson alloc] initWithID:@"M22" title:@"兩位數 × 兩位數" iconName:@"square.grid.2x2.fill"
+            kind:LessonKindTwoDigitByTwoDigit questionCount:10 multiplicationFactor:0]
+    ];
 }
 
 @end

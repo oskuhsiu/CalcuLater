@@ -246,8 +246,12 @@
     DecorativeBackgroundView *background = [DecorativeBackgroundView backgroundWithTheme:BackgroundThemeMainMenu];
     background.frame = CGRectMake(0, 0, 375, 667);
     [background layoutIfNeeded];
-    XCTAssertGreaterThan(background.subviews.count, 0u);
+    XCTAssertTrue([background.layer isKindOfClass:CAGradientLayer.class]);
+    CAShapeLayer *pattern = nil;
+    for (CALayer *layer in background.layer.sublayers) if ([layer isKindOfClass:CAShapeLayer.class]) pattern = (CAShapeLayer *)layer;
+    XCTAssertTrue(pattern.path && !CGPathIsEmpty(pattern.path));
     XCTAssertFalse(background.userInteractionEnabled);
+    XCTAssertNil([background hitTest:CGPointMake(25, 25) withEvent:nil]);
     XCTAssertFalse(background.isAccessibilityElement);
     XCTAssertTrue(background.accessibilityElementsHidden);
     for (UIView *view in background.subviews) XCTAssertFalse(view.isAccessibilityElement);
@@ -260,7 +264,7 @@
     window.hidden = NO;
     [window.rootViewController.view addSubview:mascot];
     [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
-    [mascot setEmotion:MascotEmotionTalking];
+    [mascot setEmotion:MascotEmotionHappy];
     UIImageView *image = [mascot valueForKey:@"imageView"];
     if (ChildUI.motionEnabled) XCTAssertNotNil([image.layer animationForKey:@"emotion"]);
     [mascot.layer addAnimation:[CABasicAnimation animationWithKeyPath:@"transform.translation.y"] forKey:@"test"];

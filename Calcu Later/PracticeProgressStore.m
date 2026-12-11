@@ -1,11 +1,14 @@
 #import "PracticeProgressStore.h"
 #import "PracticeSession.h"
 
-@interface PracticeProgressStore ()
-@property (nonatomic, strong) NSUserDefaults *defaults;
-@property (nonatomic, strong) NSHashTable<PracticeSession *> *recordedSessions;
-@end
-@implementation PracticeProgressStore
+static NSString *const SessionsKey = @"practice.v1.sessions";
+static NSString *const QuestionsKey = @"practice.v1.questions";
+static NSString *const IndependentKey = @"practice.v1.independent";
+
+@implementation PracticeProgressStore {
+    NSUserDefaults *_defaults;
+    NSHashTable<PracticeSession *> *_recordedSessions;
+}
 + (PracticeProgressStore *)sharedInstance {
     static PracticeProgressStore *store;
     static dispatch_once_t once;
@@ -14,21 +17,20 @@
 }
 - (instancetype)init { return [self initWithDefaults:NSUserDefaults.standardUserDefaults]; }
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
-    self = [super init];
-    if (self) {
-        _defaults = defaults;
-        _recordedSessions = [NSHashTable weakObjectsHashTable];
-    }
+    if ((self = [super init])) _defaults = defaults;
     return self;
 }
-- (NSInteger)completedSessions { return MAX(0, [self.defaults integerForKey:@"practice.v1.sessions"]); }
-- (NSInteger)completedQuestions { return MAX(0, [self.defaults integerForKey:@"practice.v1.questions"]); }
-- (NSInteger)independentAnswers { return MAX(0, [self.defaults integerForKey:@"practice.v1.independent"]); }
+- (NSInteger)completedSessions { return MAX(0, [_defaults integerForKey:SessionsKey]); }
+- (NSInteger)completedQuestions { return MAX(0, [_defaults integerForKey:QuestionsKey]); }
+- (NSInteger)independentAnswers { return MAX(0, [_defaults integerForKey:IndependentKey]); }
 - (void)recordFinishedSession:(PracticeSession *)session {
-    if (!session.finished || session.completedCount == 0 || [self.recordedSessions containsObject:session]) return;
-    [self.recordedSessions addObject:session];
-    [self.defaults setInteger:self.completedSessions + 1 forKey:@"practice.v1.sessions"];
-    [self.defaults setInteger:self.completedQuestions + session.completedCount forKey:@"practice.v1.questions"];
-    [self.defaults setInteger:self.independentAnswers + session.independentCount forKey:@"practice.v1.independent"];
+    if (!session.finished) return;
+    NSUInteger completed = session.completedCount;
+    if (!completed || [_recordedSessions containsObject:session]) return;
+    if (!_recordedSessions) _recordedSessions = [NSHashTable weakObjectsHashTable];
+    [_recordedSessions addObject:session];
+    [_defaults setInteger:self.completedSessions + 1 forKey:SessionsKey];
+    [_defaults setInteger:self.completedQuestions + completed forKey:QuestionsKey];
+    [_defaults setInteger:self.independentAnswers + session.independentCount forKey:IndependentKey];
 }
 @end

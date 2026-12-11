@@ -2,6 +2,7 @@
 #import "GroupingTeachingSequence.h"
 
 @class GroupingTeachingAction;
+@class GroupingStoryContext;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -32,5 +33,22 @@ NS_ASSUME_NONNULL_BEGIN
 /// call showStepAtIndex:animated:YES. Resizing intentionally settles any motion.
 - (CGSize)sizeThatFits:(CGSize)size;
 @end
+
+@interface GroupingCounterView : UIView
+@property (nonatomic, strong) UIColor *color;
+- (instancetype)initWithSize:(CGFloat)size focused:(BOOL)focused;
+@end
+
+CGPoint GroupingCounterCenter(NSInteger index, CGRect tray, CGFloat y, CGFloat unit, NSInteger columns, BOOL split);
+CGFloat GroupingCounterHeight(NSInteger count, NSInteger columns, CGFloat unit);
+@interface GroupingCardView : UIView
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, copy) NSArray<GroupingCounterView *> *counters;
+@end
+
+GroupingCardView *GroupingCard(UIView *parent, CGRect frame, NSString *identifier, UIColor *color);
+void GroupingAppendCounts(NSMutableArray<NSString *> *spoken, NSArray<NSNumber *> *counts, GroupingStoryContext *context);
+NSString *GroupingPoolDescription(GroupingStoryContext *context, NSInteger count);
 
 NS_ASSUME_NONNULL_END

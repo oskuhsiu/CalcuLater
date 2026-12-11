@@ -2,6 +2,7 @@
 #import <XCTest/XCTest.h>
 #import <UIKit/UIKit.h>
 #import "DrawingCanvasView.h"
+#import "HandwritingGuide.h"
 #import "PracticeViewController.h"
 #import "SettingsManager.h"
 
@@ -94,9 +95,7 @@
                                                  kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     XCTAssertNotEqual(context, NULL);
     if (context) {
-        UIGraphicsPushContext(context);
-        [canvas drawRect:canvas.bounds];
-        UIGraphicsPopContext();
+        [canvas.layer renderInContext:context];
         NSUInteger inkPixelCount = 0;
         for (size_t i = 0; i < width * height; i++) if (pixels[i * 4 + 3] > 0) inkPixelCount++;
         XCTAssertGreaterThan(inkPixelCount, 0u);
@@ -115,10 +114,9 @@
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
     touch.point = CGPointMake(80, 90);
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(80, 90)));
-    XCTAssertTrue([[strokes.firstObject valueForKey:@"hasLine"] boolValue]);
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
+    XCTAssertTrue(CGPointEqualToPoint(CGPathGetCurrentPoint(ink.path), CGPointMake(80, 90)));
+    XCTAssertNotEqual(ink.strokeColor, NULL);
     XCTAssertEqual(canvas.strokeCount, 1u);
 }
 
@@ -134,12 +132,11 @@
     [canvas touchesEnded:[self touchSet:second] withEvent:nil];
     first.point = CGPointMake(30, 40);
     [canvas touchesEnded:[self touchSet:first] withEvent:nil];
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
     XCTAssertEqual(canvas.strokeCount, 1u);
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(30, 40)));
-    XCTAssertLessThanOrEqual(CGRectGetMaxX(path.bounds), 30.0);
-    XCTAssertLessThanOrEqual(CGRectGetMaxY(path.bounds), 40.0);
+    XCTAssertTrue(CGPointEqualToPoint(CGPathGetCurrentPoint(ink.path), CGPointMake(30, 40)));
+    XCTAssertLessThanOrEqual(CGRectGetMaxX(CGPathGetPathBoundingBox(ink.path)), 30.0);
+    XCTAssertLessThanOrEqual(CGRectGetMaxY(CGPathGetPathBoundingBox(ink.path)), 40.0);
 }
 
 - (void)testSimultaneousBeginChoosesOnlyTheEarliestTouch {
@@ -151,9 +148,8 @@
     first.point = CGPointMake(20, 20);
     [canvas touchesEnded:touches withEvent:nil];
     XCTAssertEqual(canvas.strokeCount, 1u);
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(20, 20)));
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
+    XCTAssertTrue(CGPointEqualToPoint(CGPathGetCurrentPoint(ink.path), CGPointMake(20, 20)));
 }
 
 - (void)testClearIsOneUndoableActionAndEarlierStrokeUndoStillWorks {
@@ -182,9 +178,9 @@
     XCTAssertEqual(canvas.strokeCount, 0u);
     [canvas undoLastStroke];
     XCTAssertEqual(canvas.strokeCount, 1u);
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(10, 10)));
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
+    CGRect mark = CGPathGetPathBoundingBox(ink.path);
+    XCTAssertTrue(CGPointEqualToPoint(CGPointMake(CGRectGetMidX(mark), CGRectGetMidY(mark)), CGPointMake(10, 10)));
 }
 
 - (void)testClearDuringDrawingDoesNotResurrectLateEndEvents {
@@ -200,16 +196,25 @@
     XCTAssertEqual(canvas.strokeCount, 1u);
 }
 
-- (void)testResetRemovesPreviousQuestionUndoHistory {
-    DrawingCanvasView *canvas = [self canvas];
-    CanvasTouchSample *touch = [self touchAt:CGPointMake(10, 10) time:1];
-    [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
-    [canvas resetCanvas];
-    [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
-    [canvas undoLastStroke];
-    XCTAssertEqual(canvas.strokeCount, 0u);
-    XCTAssertFalse(canvas.canUndo);
-    XCTAssertEqualObjects(canvas.accessibilityValue, @"空白");
+- (void)testNextQuestionStartsOnAnIndependentCanvasWithEmptyUndoHistory {
+    SettingsManager *settings = SettingsManager.sharedInstance;
+    AnswerMode previousMode = settings.answerMode;
+    settings.answerMode = AnswerModeWriting;
+    PracticeViewController *controller = [[PracticeViewController alloc] init];
+    [controller loadViewIfNeeded];
+    settings.answerMode = previousMode;
+    DrawingCanvasView *previous = [controller valueForKey:@"canvas"];
+    [self drawTap:CGPointMake(10, 10) onCanvas:previous];
+    [previous clearCanvas];
+    XCTAssertTrue(previous.canUndo);
+    UIButton *compare = [controller valueForKey:@"nextButton"];
+    [compare sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [compare sendActionsForControlEvents:UIControlEventTouchUpInside];
+    DrawingCanvasView *current = [controller valueForKey:@"canvas"];
+    XCTAssertNotEqual(previous, current);
+    XCTAssertEqual(current.strokeCount, 0u);
+    XCTAssertFalse(current.canUndo);
+    XCTAssertEqualObjects(current.accessibilityValue, @"空白");
 }
 
 - (void)testCancellationKeepsExistingInkWithoutAddingAnUnobservedTail {
@@ -220,10 +225,9 @@
     [canvas touchesMoved:[self touchSet:touch] withEvent:nil];
     touch.point = CGPointMake(100, 100);
     [canvas touchesCancelled:[self touchSet:touch] withEvent:nil];
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
     XCTAssertEqual(canvas.strokeCount, 1u);
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(50, 50)));
+    XCTAssertTrue(CGPointEqualToPoint(CGPathGetCurrentPoint(ink.path), CGPointMake(50, 50)));
     [canvas undoLastStroke];
     XCTAssertEqual(canvas.strokeCount, 0u);
 }
@@ -248,9 +252,9 @@
     [canvas undoLastStroke];
     [self drawTap:CGPointMake(200, 50) onCanvas:canvas];
     XCTAssertEqual(canvas.strokeCount, 2u);
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *newPath = [strokes.lastObject valueForKey:@"path"];
-    XCTAssertTrue(CGPointEqualToPoint(newPath.currentPoint, CGPointMake(200, 50)));
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.lastObject;
+    CGRect mark = CGPathGetPathBoundingBox(ink.path);
+    XCTAssertTrue(CGPointEqualToPoint(CGPointMake(CGRectGetMidX(mark), CGRectGetMidY(mark)), CGPointMake(200, 50)));
 
     const size_t width = 400, height = 100, bytesPerRow = width * 4;
     unsigned char *pixels = calloc(height, bytesPerRow);
@@ -261,9 +265,7 @@
     if (context) {
         CGContextTranslateCTM(context, 0, height);
         CGContextScaleCTM(context, 1, -1);
-        UIGraphicsPushContext(context);
-        [canvas drawRect:canvas.bounds];
-        UIGraphicsPopContext();
+        [canvas.layer renderInContext:context];
         XCTAssertGreaterThan(pixels[60 * bytesPerRow + 40 * 4 + 3], 0);
         XCTAssertGreaterThan(pixels[50 * bytesPerRow + 200 * 4 + 3], 0);
         CGContextRelease(context);
@@ -281,15 +283,14 @@
     canvas.bounds = CGRectMake(0, 0, 400, 100);
     touch.point = CGPointMake(200, 40);
     [canvas touchesEnded:[self touchSet:touch] withEvent:nil];
-    NSArray *strokes = [canvas valueForKey:@"strokes"];
-    UIBezierPath *path = [strokes.firstObject valueForKey:@"path"];
-    XCTAssertTrue(CGPointEqualToPoint(path.currentPoint, CGPointMake(200, 40)));
+    CAShapeLayer *ink = (CAShapeLayer *)canvas.layer.sublayers.firstObject;
+    XCTAssertTrue(CGPointEqualToPoint(CGPathGetCurrentPoint(ink.path), CGPointMake(200, 40)));
     XCTAssertEqual(canvas.strokeCount, 1u);
 }
 
 - (void)testGuideFilteringKeepsInkGeometryAndCanonicalProgress {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:345 number2:87 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:345 number2:87 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     [self drawTap:CGPointMake(20, 20) onCanvas:canvas];
     while (![canvas.guideStepID isEqualToString:@"addition.column.0.carry"]) XCTAssertTrue([canvas advanceGuide]);
     CGSize paper = canvas.paperSize;
@@ -314,7 +315,7 @@
 
 - (void)testPartialProfileKeepsTheWorksheetWhenThisQuestionNeedsNoMatchingStep {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:canvas.bounds.size];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:canvas.bounds.size]];
     canvas.guideOptions = HandwritingGuideOptionBorrow;
     XCTAssertEqual(canvas.guideStepCount, 0u);
     NSUInteger (^paintedPixels)(void) = ^NSUInteger {
@@ -344,9 +345,9 @@
 
 - (void)testTargetContactAdvancesAfterOneSecondWhileTheStrokeRemainsActive {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     DrawingCanvasView *reference = [self canvas];
-    [reference configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [reference applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     XCTAssertTrue([reference advanceGuide]);
     CGRect nextTarget = reference.guideFocusRect;
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
@@ -396,7 +397,7 @@
     settings.answerMode = previousMode;
 
     DrawingCanvasView *canvas = [controller valueForKey:@"canvas"];
-    [canvas configureGuideWithNumber1:99999 number2:1 operator:@"÷" minimumSize:CGSizeZero];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:99999 number2:1 operator:@"÷" minimumSize:CGSizeZero]];
     canvas.guideOptions = HandwritingGuideOptionAll;
     controller.view.frame = CGRectMake(0, 0, 390, 600);
     [controller.view layoutIfNeeded];
@@ -419,7 +420,7 @@
 
 - (void)testMovingIntoTheTargetAdvancesOneSecondAfterFirstEntryEvenAfterRelease {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CanvasTouchSample *touch = [self touchAt:CGPointMake(4, 4) time:1];
@@ -447,7 +448,7 @@
 - (void)testCrossingBetweenOutsideSamplesIsDetectedDuringMovementAndAtStrokeEnd {
     for (NSUInteger variant = 0; variant < 2; variant++) {
         DrawingCanvasView *canvas = [self canvas];
-        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
         CGRect target = canvas.guideFocusRect;
         CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMidY(target)) time:1];
         [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
@@ -463,7 +464,7 @@
 
 - (void)testDiagonalPassingNearTheCornerDoesNotTriggerFromItsBoundingBox {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CGRect target = canvas.guideFocusRect;
     CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMinY(target) + 10) time:1];
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
@@ -477,7 +478,7 @@
 
 - (void)testCoalescedSamplesCanEnterTheTargetWhenTheFinalPositionRemainsOutside {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CGRect target = canvas.guideFocusRect;
     CanvasTouchSample *touch = [self touchAt:CGPointMake(CGRectGetMinX(target) - 10, CGRectGetMinY(target) - 10) time:1];
     [canvas touchesBegan:[self touchSet:touch] withEvent:nil];
@@ -494,7 +495,7 @@
 
 - (void)testReenteringTheTargetDoesNotRestartTheOriginalDelay {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CGRect target = canvas.guideFocusRect;
@@ -516,7 +517,7 @@
 
 - (void)testAdditionalStrokesInTheTargetKeepTheOriginalDeadline {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CGRect target = canvas.guideFocusRect;
@@ -535,7 +536,7 @@
 - (void)testTapAndBoundaryHitsUseTheInitialTargetWithoutReadingInk {
     for (NSUInteger sample = 0; sample < 4; sample++) {
         DrawingCanvasView *canvas = [self canvas];
-        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
         CGRect target = canvas.guideFocusRect;
         CGPoint point = sample == 0 ? CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target))
             : sample == 1 ? target.origin
@@ -552,7 +553,7 @@
 
 - (void)testSecondaryTouchCannotArmOrFinishThePrimaryGuideTarget {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CanvasTouchSample *primary = [self touchAt:CGPointMake(4, 4) time:1];
@@ -573,7 +574,7 @@
 
 - (void)testConsumedFrameDoesNotTriggerAgainAfterPreviousUndoClearOrProfileChanges {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CGRect target = canvas.guideFocusRect;
@@ -608,7 +609,7 @@
 
 - (void)testLastWritingContactCompletesAfterTheDelayAndRevisitedFrameNeedsManualNavigation {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     canvas.guideOptions = HandwritingGuideOptionOperator;
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
@@ -642,7 +643,7 @@
 
 - (void)testReviewIsReadOnlyAndManualCompletionDoesNotConsumeAFrame {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     canvas.guideOptions = HandwritingGuideOptionReview;
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
@@ -665,7 +666,7 @@
 
 - (void)testAllOffAndCompletedProfilesKeepTheirCanonicalState {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CGRect target = canvas.guideFocusRect;
     canvas.guideOptions = 0;
     [self drawTap:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target)) onCanvas:canvas];
@@ -695,7 +696,7 @@
 
 - (void)testSystemCancellationPreservesInkWithoutConsumingTheTarget {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
     canvas.delegate = observer;
     CGRect target = canvas.guideFocusRect;
@@ -720,7 +721,7 @@
 - (void)testStepOrProfileChangesInvalidateThePendingOriginalStep {
     for (NSUInteger variant = 0; variant < 3; variant++) {
         DrawingCanvasView *canvas = [self canvas];
-        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
         CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
         canvas.delegate = observer;
         CGRect target = canvas.guideFocusRect;
@@ -745,30 +746,26 @@
 
 - (void)testNewConfigurationResetsOneShotHistoryWithoutErasingInk {
     DrawingCanvasView *canvas = [self canvas];
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     CGRect target = canvas.guideFocusRect;
     CGPoint point = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
     [self drawTap:point onCanvas:canvas];
     [self waitForInterval:1.1];
     XCTAssertTrue([canvas previousGuide]);
     XCTAssertTrue(canvas.guideTargetTriggered);
-    [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+    [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
     XCTAssertFalse(canvas.guideTargetTriggered);
     XCTAssertEqual(canvas.strokeCount, 1u);
     [self drawTap:point onCanvas:canvas];
     [self waitForInterval:1.1];
     XCTAssertEqualObjects(canvas.guideStepID, @"addition.column.0.result");
     XCTAssertEqual(canvas.strokeCount, 2u);
-    XCTAssertTrue([canvas previousGuide]);
-    [canvas resetCanvas];
-    XCTAssertFalse(canvas.guideTargetTriggered);
-    XCTAssertEqual(canvas.strokeCount, 0u);
 }
 
 - (void)testCanvasChangesInvalidateAnAlreadyReleasedPendingAdvance {
-    for (NSUInteger variant = 0; variant < 6; variant++) {
+    for (NSUInteger variant = 0; variant < 5; variant++) {
         DrawingCanvasView *canvas = [self canvas];
-        [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)];
+        [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]];
         CanvasGuideObserver *observer = [[CanvasGuideObserver alloc] init];
         canvas.delegate = observer;
         UIWindow *window = [[UIWindow alloc] initWithFrame:canvas.bounds];
@@ -778,10 +775,9 @@
         switch (variant) {
             case 0: [canvas clearCanvas]; break;
             case 1: [canvas undoLastStroke]; break;
-            case 2: [canvas resetCanvas]; break;
-            case 3: [canvas configureGuideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]; break;
-            case 4: canvas.hidden = YES; break;
-            case 5: [canvas removeFromSuperview]; break;
+            case 2: [canvas applyGuide:[HandwritingGuide guideWithNumber1:1 number2:1 operator:@"+" minimumSize:CGSizeMake(378, 420)]]; break;
+            case 3: canvas.hidden = YES; break;
+            case 4: [canvas removeFromSuperview]; break;
         }
         [self waitForInterval:1.1];
         XCTAssertEqualObjects(canvas.guideStepID, @"operator", @"variant %lu", (unsigned long)variant);

@@ -60,4 +60,7 @@ typedef NS_ENUM(NSInteger, VerticalArithmeticPlaybackState) {
 - (CGSize)sizeThatFits:(CGSize)size;
 @end
 
+NSString *VerticalPlaceName(NSInteger column, NSInteger columnCount);
+NSString *VerticalUnitName(NSInteger column, NSInteger columnCount);
+
 NS_ASSUME_NONNULL_END

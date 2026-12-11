@@ -76,25 +76,15 @@
     return self;
 }
 - (UILabel *)label:(CGFloat)size bold:(BOOL)bold identifier:(NSString *)identifier {
-    UILabel *label = [[ChildWrappingLabel alloc] init];
-    label.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
+    UIFont *font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
         scaledFontForFont:[ChildUI roundedFontOfSize:size weight:bold ? UIFontWeightBold : UIFontWeightRegular]
         compatibleWithTraitCollection:self.traitCollection];
-    label.adjustsFontForContentSizeCategory = YES; label.textColor = ChildUI.brownText; label.numberOfLines = 0;
+    UILabel *label = [ChildWrappingLabel labelWithFont:font text:nil];
     label.accessibilityIdentifier = identifier;
     return label;
 }
 - (ChildButton *)button:(NSString *)title color:(UIColor *)color identifier:(NSString *)identifier action:(SEL)action {
-    // ChildButton's inherited convenience factory returns ChildButton itself,
-    // so allocate this local subclass directly to retain its sizing contract.
-    ChildButton *button = [ConceptPathActionButton buttonWithType:UIButtonTypeCustom];
-    [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:ChildUI.brownText forState:UIControlStateNormal];
-    [button setTitleColor:ChildUI.brownText forState:UIControlStateHighlighted];
-    [button setTitleColor:ChildUI.brownText forState:UIControlStateDisabled];
-    button.backgroundColor = color;
-    button.layer.cornerRadius = 20;
-    [ChildUI applySoftShadowOnLayer:button.layer];
+    ChildButton *button = [ConceptPathActionButton buttonWithTitle:title backgroundColor:color identifier:identifier target:self action:action];
     button.titleLabel.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
         scaledFontForFont:[ChildUI roundedFontOfSize:20 weight:UIFontWeightBold]
         compatibleWithTraitCollection:self.traitCollection];
@@ -107,72 +97,57 @@
     button.isAccessibilityElement = YES;
     button.accessibilityTraits |= UIAccessibilityTraitButton;
     button.accessibilityLabel = title;
-    button.accessibilityIdentifier = identifier;
-    NSLayoutConstraint *height = [button.heightAnchor constraintGreaterThanOrEqualToConstant:60];
-    height.priority = 999; // Hidden arranged actions must be allowed to collapse.
-    height.active = YES;
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    ChildConstraintWithPriority([button.heightAnchor constraintGreaterThanOrEqualToConstant:60], 999).active = YES;
     return button;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationWillInterruptReading:)
-                                                 name:UIApplicationWillResignActiveNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationWillInterruptReading:)
-                                                 name:UIApplicationDidEnterBackgroundNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationDidBecomeActive:)
-                                                 name:UIApplicationDidBecomeActiveNotification object:nil];
+    NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
+    for (NSString *name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification]) {
+        [notifications addObserver:self selector:@selector(applicationWillInterruptReading:) name:name object:nil];
+    }
+    [notifications addObserver:self selector:@selector(applicationDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [DecorativeBackgroundView installInViewController:self theme:BackgroundThemeLessons];
     self.view.accessibilityIdentifier = @"concept.screen";
     ChildButton *close = [self button:@"回到學一學" color:ChildUI.skyBlue identifier:@"concept.close" action:@selector(close)];
     close.accessibilityHint = @"離開探索，不會改變練習星星。"; close.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:close];
-    self.scroll = [[UIScrollView alloc] init]; self.scroll.accessibilityIdentifier = @"concept.content";
-    self.scroll.alwaysBounceVertical = YES; self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:self.scroll];
-    UIStackView *content = [[UIStackView alloc] init]; content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 18; content.translatesAutoresizingMaskIntoConstraints = NO; [self.scroll addSubview:content];
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    NSLayoutConstraint *scrollWidth = [self.scroll.widthAnchor constraintEqualToAnchor:safe.widthAnchor]; scrollWidth.priority = 999;
-    [NSLayoutConstraint activateConstraints:@[
-        [close.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8], [close.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-        [close.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.scroll.topAnchor constraintEqualToAnchor:close.bottomAnchor constant:8], [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
-        [self.scroll.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [self.scroll.widthAnchor constraintLessThanOrEqualToConstant:768], scrollWidth,
-        [content.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:16],
-        [content.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-24],
-        [content.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:16],
-        [content.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor constant:-16],
-        [content.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-32]
-    ]];
     UILabel *title = [self label:26 bold:YES identifier:@"concept.title"]; title.text = self.path.title;
-    title.accessibilityTraits |= UIAccessibilityTraitHeader; [content addArrangedSubview:title];
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
     UILabel *unscored = [self label:17 bold:NO identifier:@"concept.unscored"];
-    unscored.text = @"慢慢探索，不計分、不限時。"; [content addArrangedSubview:unscored];
+    unscored.text = @"慢慢探索，不計分、不限時。";
     self.stageLabel = [self label:21 bold:YES identifier:@"concept.stage"]; self.stageLabel.accessibilityTraits |= UIAccessibilityTraitHeader;
     self.invitationLabel = [self label:19 bold:NO identifier:@"concept.invitation"];
     self.questionLabel = [self label:22 bold:YES identifier:@"concept.question"];
     self.equationLabel = [self label:30 bold:YES identifier:@"concept.equation"];
     self.equationLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
     self.focusLabel = [self label:19 bold:NO identifier:@"concept.focus"];
-    for (UILabel *label in @[self.stageLabel, self.invitationLabel, self.questionLabel, self.equationLabel]) [content addArrangedSubview:label];
     self.readButton = [self button:@"聽題目" color:ChildUI.skyBlue identifier:@"concept.read" action:@selector(readQuestion)];
-    [content addArrangedSubview:self.readButton];
-    // Number comparison belongs with the current equation, not with stage navigation.
-    self.variationLabel = [self label:17 bold:NO identifier:@"concept.variation"]; [content addArrangedSubview:self.variationLabel];
-    self.numberNavigation = [[UIStackView alloc] init]; self.numberNavigation.spacing = 12;
-    self.numberNavigation.distribution = UIStackViewDistributionFillEqually;
+    self.variationLabel = [self label:17 bold:NO identifier:@"concept.variation"];
     self.previousNumbersButton = [self button:@"上一組數字" color:ChildUI.eggYolk identifier:@"concept.previousNumbers" action:@selector(previousNumbers)];
     self.changeButton = [self button:@"下一組數字" color:ChildUI.eggYolk identifier:@"concept.change" action:@selector(changeNumbers)];
-    [self.numberNavigation addArrangedSubview:self.previousNumbersButton]; [self.numberNavigation addArrangedSubview:self.changeButton];
-    [content addArrangedSubview:self.numberNavigation];
-    [content addArrangedSubview:self.focusLabel];
+    self.numberNavigation = ChildStack(@[self.previousNumbersButton, self.changeButton], UILayoutConstraintAxisHorizontal, 12);
     ChildButton *teach = [self button:@"看這題怎麼算" color:ChildUI.mintGreen identifier:@"concept.teach" action:@selector(openTeaching)];
-    teach.accessibilityHint = @"打開這一題的動畫。可以自己選擇每一步，也可以試著回答，不計分。"; [content addArrangedSubview:teach];
-    self.navigation = [[UIStackView alloc] init]; self.navigation.spacing = 12; self.navigation.distribution = UIStackViewDistributionFillEqually;
+    teach.accessibilityHint = @"打開這一題的動畫。可以自己選擇每一步，也可以試著回答，不計分。";
     self.previousButton = [self button:@"上一階段" color:ChildUI.lavender identifier:@"concept.previous" action:@selector(previous)];
     self.nextButton = [self button:@"下一階段" color:ChildUI.skyBlue identifier:@"concept.next" action:@selector(next)];
-    [self.navigation addArrangedSubview:self.previousButton]; [self.navigation addArrangedSubview:self.nextButton]; [content addArrangedSubview:self.navigation];
+    self.navigation = ChildStack(@[self.previousButton, self.nextButton], UILayoutConstraintAxisHorizontal, 12);
+    self.numberNavigation.distribution = self.navigation.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *content = ChildStack(@[title, unscored, self.stageLabel, self.invitationLabel, self.questionLabel,
+        self.equationLabel, self.readButton, self.variationLabel, self.numberNavigation, self.focusLabel, teach, self.navigation],
+        UILayoutConstraintAxisVertical, 18);
+    self.scroll = ChildScroll(content, @"concept.content", NSDirectionalEdgeInsetsMake(16, 16, 24, 16), 0);
+    self.scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scroll];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [close.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8], [close.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [close.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.scroll.topAnchor constraintEqualToAnchor:close.bottomAnchor constant:8], [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [self.scroll.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor], [self.scroll.widthAnchor constraintLessThanOrEqualToConstant:768],
+        ChildConstraintWithPriority([self.scroll.widthAnchor constraintEqualToAnchor:safe.widthAnchor], 999),
+    ]];
     [self updateQuestion];
 }
 - (ConceptLearningExample *)currentExample {
@@ -181,9 +156,8 @@
     return self.path.explorationExamples[self.explorationIndex];
 }
 - (void)updateQuestion {
-    [self stopQuestionReading];
     self.hasReadCurrentQuestion = NO;
-    [self updateReadingButton];
+    [self stopQuestionReading];
     ConceptLearningExample *example = [self currentExample];
     self.stageLabel.text = @[@"1 / 3 · 學習階段：看一個例子", @"2 / 3 · 學習階段：換一題想想", @"3 / 3 · 學習階段：換數字探索"][self.stageIndex];
     self.invitationLabel.text = @[@"動畫可以慢慢看，每次只看一小步。", @"先用手指或心裡想一想：和剛才有什麼一樣？", @"來回換數字，比較方法哪裡一樣、哪裡不同。"][self.stageIndex];
@@ -218,14 +192,13 @@
     if (self.stageIndex == 2) { [self close]; return; }
     self.stageIndex++; [self showChangedQuestion];
 }
-- (void)changeNumbers {
+- (void)changeNumbers { [self changeNumbersBy:1]; }
+- (void)previousNumbers { [self changeNumbersBy:-1]; }
+- (void)changeNumbersBy:(NSInteger)offset {
     if (self.presentedViewController || self.stageIndex != 2) return;
-    self.explorationIndex = (self.explorationIndex + 1) % self.path.explorationExamples.count; [self showChangedQuestion];
-}
-- (void)previousNumbers {
-    if (self.presentedViewController || self.stageIndex != 2) return;
-    NSUInteger count = self.path.explorationExamples.count;
-    self.explorationIndex = (self.explorationIndex + count - 1) % count; [self showChangedQuestion];
+    NSInteger count = self.path.explorationExamples.count;
+    self.explorationIndex = ((NSInteger)self.explorationIndex + count + offset) % count;
+    [self showChangedQuestion];
 }
 - (SpeechManager *)questionSpeechManager { return SpeechManager.sharedInstance; }
 - (NSString *)questionReadingText {
@@ -279,14 +252,11 @@
 }
 - (void)openTeaching {
     if (self.presentedViewController || self.isBeingDismissed) return;
-    ConceptLearningExample *example = [self currentExample]; ArithmeticProblem *problem = example.problem; UIViewController *teaching;
-    if (example.wordProblem && [GroupingTeachingViewController supportsProblem:problem wordProblem:example.wordProblem]) {
-        teaching = [[GroupingTeachingViewController alloc] initWithProblem:problem wordProblem:example.wordProblem];
-    } else if (!example.wordProblem && [VerticalTeachingViewController supportsProblem:problem wordProblem:nil]) {
-        teaching = [[VerticalTeachingViewController alloc] initWithProblem:problem wordProblem:nil];
-    } else { return; } // Fail closed. A story must never silently become arithmetic-only teaching.
-    // Default sheet dismissal returns exactly here, without changing this question or scoring.
-    [self presentViewController:teaching animated:YES completion:nil];
+    ConceptLearningExample *example = [self currentExample];
+    UIViewController *teaching = example.wordProblem
+        ? [GroupingTeachingViewController controllerForProblem:example.problem wordProblem:example.wordProblem]
+        : [[VerticalTeachingViewController alloc] initWithProblem:example.problem wordProblem:nil];
+    if (teaching) [self presentViewController:teaching animated:YES completion:nil];
 }
 - (void)close { if (self.presentedViewController || self.isBeingDismissed) return; [self stopQuestionReading]; [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillDisappear:(BOOL)animated {
