@@ -21,11 +21,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface HandwritingGuide : NSObject
 @property (nonatomic, readonly) CGSize paperSize;
+@property (nonatomic, strong, readonly, nullable) HandwritingGuideLabel *operatorLabel;
 @property (nonatomic, copy, readonly) NSArray<HandwritingGuideStep *> *steps;
 @property (nonatomic, copy, readonly) NSArray<NSValue *> *boxes;
 @property (nonatomic, copy, readonly) NSArray<NSValue *> *rules;
 @property (nonatomic, copy, readonly) NSArray<HandwritingGuideLabel *> *labels;
 + (instancetype)guideWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol minimumSize:(CGSize)minimumSize;
++ (instancetype)guideWithNumber1:(NSInteger)number1 number2:(NSInteger)number2 operator:(NSString *)operatorSymbol
+                     minimumSize:(CGSize)minimumSize style:(MultiplicationStyle)style padZeros:(BOOL)padZeros;
 + (instancetype)guideForWordProblem:(WordProblem *)wordProblem minimumSize:(CGSize)minimumSize;
 @end
 

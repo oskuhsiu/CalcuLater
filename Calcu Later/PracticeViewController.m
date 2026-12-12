@@ -48,7 +48,10 @@ static CGFloat WritingControlWidth(CGSize viewport) {
 @property (nonatomic, readonly) BOOL needsGuideReveal;
 - (instancetype)initWithTitle:(NSString *)title frame:(CGRect)frame;
 - (void)fitCanvas;
-- (void)revealGuideFrom:(CGRect)previous animated:(BOOL)animated;
+@property (nonatomic, readonly) NSUInteger pageCount;
+@property (nonatomic, readonly) NSUInteger pageIndex;
+- (void)showPage:(NSUInteger)index;
+- (void)revealGuide;
 @end
 
 @implementation CLWritingPaper
@@ -59,6 +62,7 @@ static CGFloat WritingControlWidth(CGSize viewport) {
         _title = [title copy];
         _canvas = [[DrawingCanvasView alloc] initWithFrame:CGRectZero];
         _canvas.backgroundColor = UIColor.whiteColor;
+        _canvas.freeWriting = SettingsManager.sharedInstance.freeWriting;
         _canvas.guideOptions = SettingsManager.sharedInstance.handwritingGuideOptions;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.accessibilityIdentifier = @"writing.paper.viewport";
@@ -72,21 +76,40 @@ static CGFloat WritingControlWidth(CGSize viewport) {
 
 - (BOOL)showsGuideTarget { return self.canvas.guideStepCount > 0 && !self.canvas.guideCompleted; }
 - (CGRect)guideRect { return [self.canvas convertRect:self.canvas.guideFocusRect toView:self]; }
-- (BOOL)needsGuideReveal {
-    if (!self.showsGuideTarget) return NO;
-    CGRect target = self.guideRect, visible = CGRectIntersection(self.bounds, target);
-    return CGRectIsNull(visible) || visible.size.width < MIN(44, target.size.width) || visible.size.height < MIN(40, target.size.height);
+- (NSUInteger)pageCount {
+    CGFloat height = self.bounds.size.height;
+    CGFloat overflow = self.canvas.paperSize.height * self.zoomScale - height;
+    if (height <= 0 || overflow <= 1) return 1;
+    CGFloat overlap = MIN(height * 0.5, 96 * self.zoomScale);
+    return 1 + (NSUInteger)ceil(overflow / (height - overlap));
 }
 
-- (void)revealGuideFrom:(CGRect)previous animated:(BOOL)animated {
-    if (!self.showsGuideTarget) return;
+- (CGFloat)pageStride {
+    if (self.pageCount == 1) return 0;
+    return (self.canvas.paperSize.height * self.zoomScale - self.bounds.size.height) / (self.pageCount - 1);
+}
+
+- (NSUInteger)pageIndex {
+    return self.pageCount == 1 ? 0 : lround(self.contentOffset.y / self.pageStride);
+}
+
+- (void)showPage:(NSUInteger)index {
+    self.contentOffset = CGPointMake(0, index * self.pageStride);
+}
+
+- (NSUInteger)guidePage {
     CGRect target = self.guideRect;
-    BOOL preservesPrevious = !CGRectIsNull(previous);
-    if (preservesPrevious) target = CGRectUnion(target, [self.canvas convertRect:previous toView:self]);
-    target = CGRectInset(target, -12, -12);
-    if (!preservesPrevious || (target.size.width <= self.bounds.size.width && target.size.height <= self.bounds.size.height)) {
-        [self scrollRectToVisible:target animated:animated];
-    }
+    if (self.pageCount == 1 || CGRectContainsRect(self.bounds, target)) return self.pageIndex;
+    CGFloat position = (CGRectGetMidY(target) - self.bounds.size.height * 0.5) / self.pageStride;
+    return (NSUInteger)MAX(0, MIN(round(position), (CGFloat)self.pageCount - 1));
+}
+
+- (BOOL)needsGuideReveal {
+    return self.showsGuideTarget && self.guidePage != self.pageIndex;
+}
+
+- (void)revealGuide {
+    if (self.needsGuideReveal) [self showPage:self.guidePage];
 }
 
 - (void)fitCanvas {
@@ -96,15 +119,15 @@ static CGFloat WritingControlWidth(CGSize viewport) {
         return;
     }
     CGSize page = self.canvas.paperSize;
-    CGFloat widthScale = viewport.width / page.width;
-    CGFloat heightScale = viewport.height / page.height;
+    CGFloat widthScale = viewport.width / MAX(320, page.width);
+    CGFloat heightScale = viewport.height / MAX(360, page.height + 96);
     CGFloat scale = MIN(widthScale, MAX(44.0 / 56.0, heightScale));
-    CGFloat previousScale = self.zoomScale;
-    CGPoint origin = self.contentOffset;
+    CGFloat top = self.contentOffset.y / self.zoomScale;
     CGSize retained = self.canvas.canUndo ? self.canvas.bounds.size : CGSizeZero;
     CGSize size = CGSizeMake(MAX(retained.width, MAX(page.width, viewport.width / scale)),
         MAX(retained.height, MAX(page.height, viewport.height / scale)));
-    self.canvas.bounds = (CGRect){CGPointZero, size};
+    CGFloat inset = viewport.width > viewport.height ? MAX(0, (viewport.width / scale - page.width) * 0.5) : 0;
+    self.canvas.bounds = (CGRect){CGPointMake(-inset, 0), size};
     self.minimumZoomScale = MIN(1, scale);
     self.maximumZoomScale = MAX(1, scale);
     [self setZoomScale:scale animated:NO];
@@ -113,10 +136,10 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     self.canvas.contentScaleFactor = self.traitCollection.displayScale * MAX(1, scale);
     [self.canvas setNeedsDisplay];
     self.contentSize = CGSizeMake(size.width * scale, size.height * scale);
-    self.contentOffset = CGPointMake(MAX(0, MIN(origin.x * scale / previousScale, self.contentSize.width - viewport.width)),
-        MAX(0, MIN(origin.y * scale / previousScale, self.contentSize.height - viewport.height)));
+    NSUInteger index = self.pageCount == 1 ? 0 : lround(top * scale / self.pageStride);
+    [self showPage:MIN(index, self.pageCount - 1)];
     self.fittedViewportSize = viewport;
-    [self revealGuideFrom:CGRectNull animated:NO];
+    [self revealGuide];
 }
 
 @end
@@ -152,6 +175,7 @@ static CGFloat WritingControlWidth(CGSize viewport) {
 @property (nonatomic, strong) UIView *guideTarget;
 @property (nonatomic) CGRect pendingGuideFocus;
 @property (nonatomic, strong) ChildButton *paperButton;
+@property (nonatomic, strong) UIButton *pageButton;
 @property (nonatomic, strong) UIStackView *paperTools;
 @property (nonatomic, strong) NSMutableArray<CLWritingPaper *> *writingPapers;
 @property (nonatomic, strong) CLWritingPaper *activeWritingPaper;
@@ -289,6 +313,18 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     UIStackView *bar = ChildStack(items, UILayoutConstraintAxisHorizontal, self.writingMode ? 4 : 8);
     bar.alignment = UIStackViewAlignmentCenter;
     [bar setCustomSpacing:self.writingMode ? 8 : 12 afterView:close];
+    if (self.writingMode) {
+        self.pageButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        self.pageButton.accessibilityIdentifier = @"writing.pages";
+        self.pageButton.accessibilityLabel = @"計算紙頁碼";
+        self.pageButton.showsMenuAsPrimaryAction = YES;
+        self.pageButton.tintColor = ChildUI.brownText;
+        self.pageButton.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
+        self.pageButton.hidden = YES;
+        [bar addArrangedSubview:self.pageButton];
+        [self.pageButton.heightAnchor constraintEqualToConstant:44].active = YES;
+        ChildConstraintWithPriority([self.pageButton.widthAnchor constraintGreaterThanOrEqualToConstant:44], 999).active = YES;
+    }
     if (self.writingMode && self.kind == PracticeKindStory) {
         UIButton *speak = [self symbolButton:@"speaker.wave.2.fill" label:@"再讀一次題目"
                                  identifier:@"story.speak" action:@selector(speakQuestion)];
@@ -460,6 +496,8 @@ static CGFloat WritingControlWidth(CGSize viewport) {
 
     UIStackView *questionRow = ChildStack(@[self.scroll, self.writingTools], UILayoutConstraintAxisHorizontal, 8);
     questionRow.alignment = UIStackViewAlignmentCenter;
+    questionRow.layoutMarginsRelativeArrangement = YES;
+    questionRow.directionalLayoutMargins = NSDirectionalEdgeInsetsZero;
     self.writingQuestionLimit = [self.scroll.heightAnchor constraintLessThanOrEqualToConstant:44];
     self.writingGuideHeight = ChildConstraintWithPriority([guide.heightAnchor constraintEqualToConstant:52], 999);
     self.writingControlWidth = [self.nextButton.widthAnchor constraintEqualToConstant:44];
@@ -524,22 +562,23 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     [self.paperHost insertSubview:paper belowSubview:self.guideTarget];
     self.paperButton.accessibilityValue = paper.title;
     [paper fitCanvas];
-    [self updateWritingGuideFrom:CGRectNull manually:NO];
+    [self updateWritingGuideFrom:CGRectNull];
 }
 - (void)resetWritingPapers {
     WordProblem *word = self.wordProblem;
     CLWritingPaper *paper = [self writingPaperWithTitle:word ? @"題目草稿" : @"計算紙"];
     ArithmeticProblem *problem = word ? nil : self.arithmeticProblem;
+    SettingsManager *settings = SettingsManager.sharedInstance;
     [paper.canvas applyGuide:word ? [HandwritingGuide guideForWordProblem:word minimumSize:CGSizeZero]
-        : [HandwritingGuide guideWithNumber1:problem.number1 number2:problem.number2 operator:problem.operatorSymbol minimumSize:CGSizeZero]];
+        : [HandwritingGuide guideWithNumber1:problem.number1 number2:problem.number2 operator:problem.operatorSymbol minimumSize:CGSizeZero
+            style:settings.multiplicationStyle padZeros:settings.padMultiplicationZeros]];
     self.writingPapers = [NSMutableArray arrayWithObject:paper];
     [self selectWritingPaper:paper];
 }
-- (void)scrollWritingGuideFrom:(CGRect)previous {
-    CLWritingPaper *paper = self.activeWritingPaper;
-    if (!paper.showsGuideTarget) return;
+- (void)revealWritingGuide {
     [self.view layoutIfNeeded];
-    [paper revealGuideFrom:previous animated:ChildUI.motionEnabled];
+    [self.activeWritingPaper revealGuide];
+    [self updateWritingViewport];
 }
 - (void)updateWritingTargetAndNavigation {
     DrawingCanvasView *canvas = self.canvas;
@@ -559,6 +598,29 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     [self updateWritingViewport];
 }
 - (void)updateWritingViewport {
+    CLWritingPaper *paper = self.activeWritingPaper;
+    NSUInteger count = paper.pageCount;
+    self.pageButton.hidden = count < 2;
+    if (count > 1) {
+        NSUInteger current = paper.pageIndex;
+        NSString *title = [NSString stringWithFormat:@"%lu/%lu", (unsigned long)current + 1, (unsigned long)count];
+        if (![title isEqualToString:self.pageButton.currentTitle]) {
+            [self.pageButton setTitle:title forState:UIControlStateNormal];
+            self.pageButton.accessibilityValue = title;
+            NSMutableArray<UIAction *> *pages = [NSMutableArray array];
+            __weak typeof(self) weakSelf = self;
+            for (NSUInteger index = 0; index < count; index++) {
+                NSString *name = [NSString stringWithFormat:@"第 %lu 頁", (unsigned long)index + 1];
+                UIAction *choice = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *action) {
+                    [weakSelf.activeWritingPaper showPage:index];
+                    [weakSelf updateWritingViewport];
+                }];
+                choice.state = index == current ? UIMenuElementStateOn : UIMenuElementStateOff;
+                [pages addObject:choice];
+            }
+            self.pageButton.menu = [UIMenu menuWithTitle:@"計算紙" children:pages];
+        }
+    }
     if (!self.guideTarget.hidden) self.guideTarget.frame = [self.canvas convertRect:self.canvas.guideFocusRect toView:self.paperHost];
     BOOL reveal = self.activeWritingPaper.needsGuideReveal;
     self.guideNext.enabled = reveal || self.writingGuideCanAdvance;
@@ -570,7 +632,7 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     self.guideNext.alpha = self.guideNext.enabled ? 1 : 0.35;
 }
 - (void)drawingCanvas:(DrawingCanvasView *)canvas didAdvanceGuideFromRect:(CGRect)previousTarget {
-    if (canvas == self.canvas) [self updateWritingGuideFrom:previousTarget manually:NO];
+    if (canvas == self.canvas) [self updateWritingGuideFrom:previousTarget];
 }
 - (void)drawingCanvasDidFinishStroke:(DrawingCanvasView *)canvas {
     if (canvas != self.canvas) return;
@@ -578,7 +640,7 @@ static CGFloat WritingControlWidth(CGSize viewport) {
     CGRect pending = self.pendingGuideFocus;
     self.pendingGuideFocus = CGRectNull;
     if (CGRectIsNull(pending)) [self updateWritingTargetAndNavigation];
-    else [self updateWritingGuideFrom:pending manually:NO];
+    else [self updateWritingGuideFrom:pending];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView == self.activeWritingPaper) [self updateWritingViewport];
@@ -602,17 +664,29 @@ static CGFloat WritingControlWidth(CGSize viewport) {
         [toggle ? options : presets addObject:action];
     }
     self.guideOptionActions = options;
-    self.guideToggle.menu = [UIMenu menuWithTitle:@"手寫引導" children:@[PracticeInlineMenu(presets), PracticeInlineMenu(options)]];
+    SettingsManager *settings = SettingsManager.sharedInstance;
+    UIAction *mode = [UIAction actionWithTitle:settings.freeWriting ? @"切換為引導書寫" : @"切換為自由書寫"
+        image:[UIImage systemImageNamed:@"pencil"] identifier:nil handler:^(UIAction *selected) {
+            settings.freeWriting = !settings.freeWriting;
+            if (!settings.freeWriting && !settings.handwritingGuideOptions) settings.handwritingGuideOptions = HandwritingGuideOptionAll;
+            [weakSelf buildWritingGuideMenu];
+            [weakSelf applyWritingGuideOptions:settings.handwritingGuideOptions];
+        }];
+    NSArray *items = settings.freeWriting ? @[mode] : @[mode, PracticeInlineMenu(presets), PracticeInlineMenu(options)];
+    self.guideToggle.menu = [UIMenu menuWithTitle:@"手寫引導" children:items];
 }
 - (void)applyWritingGuideOptions:(HandwritingGuideOptions)options {
     CGRect previous = self.canvas.guideFocusRect;
     SettingsManager.sharedInstance.handwritingGuideOptions = options;
     [SettingsManager.sharedInstance saveSettings];
-    for (CLWritingPaper *paper in self.writingPapers) paper.canvas.guideOptions = options;
+    for (CLWritingPaper *paper in self.writingPapers) {
+        paper.canvas.freeWriting = SettingsManager.sharedInstance.freeWriting;
+        paper.canvas.guideOptions = options;
+    }
     for (NSUInteger index = 0; index < self.guideOptionActions.count; index++) {
         self.guideOptionActions[index].state = options & (1 << index) ? UIMenuElementStateOn : UIMenuElementStateOff;
     }
-    [self updateWritingGuideFrom:self.canvas.hasActiveStroke ? previous : CGRectNull manually:NO];
+    [self updateWritingGuideFrom:previous];
 }
 - (NSArray<UIMenuElement *> *)writingPaperChoices {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
@@ -695,10 +769,12 @@ static NSInteger CalculationOperand(NSString *text) {
     NSString *title = [NSString stringWithFormat:@"%@紙 %lu：%ld %@ %ld", name,
         (unsigned long)self.writingPapers.count, (long)first, ArithmeticOperatorGlyph(operation), (long)second];
     CLWritingPaper *paper = [self writingPaperWithTitle:title];
-    [paper.canvas applyGuide:[HandwritingGuide guideWithNumber1:first number2:second operator:operation minimumSize:CGSizeZero]];
+    SettingsManager *settings = SettingsManager.sharedInstance;
+    [paper.canvas applyGuide:[HandwritingGuide guideWithNumber1:first number2:second operator:operation minimumSize:CGSizeZero
+        style:settings.multiplicationStyle padZeros:settings.padMultiplicationZeros]];
     [self.writingPapers addObject:paper];
     [self selectWritingPaper:paper];
-    [self scrollWritingGuideFrom:CGRectNull];
+    [self revealWritingGuide];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -709,6 +785,15 @@ static NSInteger CalculationOperand(NSString *text) {
         CGSize available = self.view.safeAreaLayoutGuide.layoutFrame.size;
         CGFloat controlWidth = WritingControlWidth(available);
         if (self.writingControlWidth.constant != controlWidth) [self updateWritingControlsForWidth:controlWidth];
+        UIStackView *row = (UIStackView *)self.scroll.superview;
+        CGFloat toolsWidth = CGRectGetWidth(self.writingTools.bounds) + row.spacing;
+        BOOL center = self.kind != PracticeKindStory && available.width > available.height
+            && CGRectGetWidth(row.bounds) - 2 * toolsWidth >= 240;
+        CGFloat leading = center ? toolsWidth : 0;
+        if (row.directionalLayoutMargins.leading != leading) {
+            row.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, leading, 0, 0);
+            self.progressLabel.textAlignment = self.equationLabel.textAlignment = center ? NSTextAlignmentCenter : NSTextAlignmentNatural;
+        }
         CGFloat limit = MAX(44, MIN(self.kind == PracticeKindStory ? (largeText ? 112 : 88) : 72, available.height * 0.25));
         if (self.writingQuestionLimit.constant != limit) self.writingQuestionLimit.constant = limit;
         CGFloat guideWidth = MAX(1, self.guidePromptScroll.bounds.size.width);
@@ -1046,7 +1131,7 @@ static id PracticeFixtureQuestion(NSDictionary *entry) {
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.equationLabel);
 }
 - (void)speakQuestion { [SpeechManager.sharedInstance speak:self.wordProblem.storyText ?: [self equationRevealing:NO]]; }
-- (void)updateWritingGuideFrom:(CGRect)previous manually:(BOOL)manual {
+- (void)updateWritingGuideFrom:(CGRect)previous {
     self.guideBar.hidden = self.canvas.guideStepCount == 0;
     BOOL changed = ![self.guideLabel.text isEqualToString:self.canvas.guidePrompt];
     self.guideLabel.text = self.canvas.guidePrompt;
@@ -1054,27 +1139,27 @@ static id PracticeFixtureQuestion(NSDictionary *entry) {
     self.guideLabel.accessibilityValue = self.canvas.guideCompleted ? @"引導已完成"
         : [NSString stringWithFormat:@"第 %lu 步，共 %lu 步",
             (unsigned long)self.canvas.guideStepIndex + 1, (unsigned long)self.canvas.guideStepCount];
-    BOOL enabled = SettingsManager.sharedInstance.handwritingGuideOptions != 0;
-    self.guideToggle.accessibilityValue = enabled ? @"開啟，可調整個別引導" : @"全部關閉";
+    BOOL enabled = !self.canvas.freeWriting && self.canvas.guideOptions != 0;
+    self.guideToggle.accessibilityValue = self.canvas.freeWriting ? @"自由書寫" : enabled ? @"開啟，可調整個別引導" : @"全部關閉";
     self.guideToggle.accessibilityTraits = UIAccessibilityTraitButton
         | (enabled ? UIAccessibilityTraitSelected : 0);
     [self.view setNeedsLayout];
     if (!CGRectIsNull(previous)) {
         if (self.canvas.hasActiveStroke) self.pendingGuideFocus = previous;
-        else [self scrollWritingGuideFrom:manual ? CGRectNull : previous];
+        else [self revealWritingGuide];
     }
     [self updateWritingTargetAndNavigation];
 }
 - (void)writingGuideTapped:(UIButton *)sender {
     BOOL forward = sender == self.guideNext;
     if (forward && self.activeWritingPaper.needsGuideReveal) {
-        [self scrollWritingGuideFrom:CGRectNull];
+        [self revealWritingGuide];
         return;
     }
     CGRect previous = self.canvas.guideFocusRect;
     BOOL changed = forward ? [self.canvas advanceGuide] : [self.canvas previousGuide];
     if (!changed) return;
-    [self updateWritingGuideFrom:previous manually:YES];
+    [self updateWritingGuideFrom:previous];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.canvas.guidePrompt);
 }
 - (void)undo { [self.canvas undoLastStroke]; }
@@ -1105,6 +1190,7 @@ static id PracticeFixtureQuestion(NSDictionary *entry) {
     self.workspace.hidden = !visible;
     self.helpButton.hidden = !visible;
     self.paperTools.alpha = visible ? 1 : 0;
+    self.pageButton.alpha = visible ? 1 : 0;
 }
 
 - (BOOL)showingSummary { return self.summaryScroll != nil; }

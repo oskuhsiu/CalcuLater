@@ -154,15 +154,15 @@ static NSString *CLGuidePlace(NSUInteger place) {
 - (void)finishWithMinimumSize:(CGSize)minimumSize {
     NSParameterAssert(isfinite(minimumSize.width) && isfinite(minimumSize.height));
     NSParameterAssert(minimumSize.width >= 0 && minimumSize.height >= 0);
-    _paperSize = CGSizeMake(MAX(MAX(320, minimumSize.width), _extent.width + 24),
-                            MAX(MAX(360, minimumSize.height), _extent.height + 120));
+    _paperSize = CGSizeMake(MAX(minimumSize.width, _extent.width + 24),
+                            MAX(minimumSize.height, _extent.height + 24));
     _steps = [_steps copy];
     _boxes = [_boxes copy];
     _rules = [_rules copy];
     _labels = [_labels copy];
 }
 - (void)addCarryStepsInBand:(ColumnBand)band prefix:(NSString *)prefix amounts:(NSUInteger *)amounts count:(NSUInteger)count
-                multiplier:(NSInteger)multiplier scale:(NSInteger)scale {
+                multiplier:(NSInteger)multiplier scale:(NSInteger)scale style:(MultiplicationStyle)style {
     BOOL partialProduct = multiplier != NSNotFound;
     BOOL sumOfProducts = [prefix isEqualToString:@"multiplication.sum"];
     NSInteger carry = 0;
@@ -186,23 +186,31 @@ static NSString *CLGuidePlace(NSUInteger place) {
             NSString *name = CLGuidePlace(multiplier);
             prompt = [NSString stringWithFormat:@"用乘數的%@，這一排從%@開始寫，把先乘得的這一位寫在亮框。", name, name];
         } else if (partialProduct) {
-            prompt = carry ? @"用乘數的這一位往左乘，把上方的進位一起算進去，再寫下這一位的結果。"
+            prompt = carry ? @"用乘數的這一位往左乘，把進位一起算進去，再寫下這一位的結果。"
                 : @"用乘數的這一位往左乘，把這一位的結果寫在亮框。";
         } else if (leading) {
             prompt = @"把最後的進位寫到這個答案格。";
         } else if (sumOfProducts && place == 0) {
             prompt = @"把各排的位數對齊，從個位開始相加，把這一位的結果寫在下面。";
         } else {
-            prompt = [NSString stringWithFormat:carry ? @"算%@時，把上方的進位一起算進去，再寫下這一位的結果。"
-                : @"算%@，把算得的個位數寫在下面。", CLGuidePlace(place)];
+            NSString *withCarry = sumOfProducts ? @"算%@時，把進位一起算進去，再寫下這一位的結果。"
+                : @"算%@時，把上方的進位一起算進去，再寫下這一位的結果。";
+            prompt = [NSString stringWithFormat:carry ? withCarry : @"算%@，把算得的個位數寫在下面。", CLGuidePlace(place)];
         }
         [self addStep:result option:HandwritingGuideOptionCalculation prompt:prompt rect:Cell(band.right, column, band.resultY, CellSize)];
         carry = WrittenColumnForValue(value * scale, carry).carry;
-        if (carry && place + 1 < band.count) {
+        if (carry && place + 1 < band.count && style != MultiplicationStyleMental) {
             NSString *mark = partialProduct ? @"把進位記號寫在這一排左邊下一位的上方。"
                 : [NSString stringWithFormat:@"把進位記號寫在%@上方。", CLGuidePlace(place + 1)];
+            NSUInteger carryPlace = column + 1;
+            if (style == MultiplicationStyleAbove && partialProduct) {
+                carryPlace = place + 1;
+                mark = @"把進位記號寫在被乘數左邊下一位的上方。";
+            } else if (style == MultiplicationStyleBelow) {
+                mark = @"把進位記號寫在這一排左邊下一位的下方。";
+            }
             [self addStep:[identifier stringByAppendingString:@".carry"] option:HandwritingGuideOptionCarry prompt:mark
-                rect:Cell(band.right, column + 1, band.carryY, 40)];
+                rect:Cell(band.right, carryPlace, band.carryY, 40)];
         }
     }
 }
@@ -239,6 +247,10 @@ static NSString *CLGuidePlace(NSUInteger place) {
     }
 }
 + (instancetype)guideWithNumber1:(NSInteger)a number2:(NSInteger)b operator:(NSString *)operatorSymbol minimumSize:(CGSize)minimumSize {
+    return [self guideWithNumber1:a number2:b operator:operatorSymbol minimumSize:minimumSize style:MultiplicationStyleSol padZeros:NO];
+}
++ (instancetype)guideWithNumber1:(NSInteger)a number2:(NSInteger)b operator:(NSString *)operatorSymbol
+                     minimumSize:(CGSize)minimumSize style:(MultiplicationStyle)style padZeros:(BOOL)padZeros {
     ArithmeticOperation operation = ArithmeticOperationForSymbol(operatorSymbol);
     NSParameterAssert(a >= 0 && b >= 0 && operation != ArithmeticOperationUnknown);
     NSParameterAssert(operation != ArithmeticOperationSubtract || a >= b);
@@ -250,7 +262,9 @@ static NSString *CLGuidePlace(NSUInteger place) {
         NSUInteger digits = MAX(firstDigits, secondDigits);
         NSUInteger columns = multiplication ? firstDigits + secondDigits : digits + addition;
         CGFloat right = MAX(24 + (columns + 1) * CellSize, minimumSize.width - 24);
-        CGFloat firstY = multiplication ? 32 : addition ? 88 : 136, secondY = firstY + 64;
+        CGFloat firstY = multiplication ? 32 : addition ? 88 : 136;
+        if (multiplication && style == MultiplicationStyleAbove) firstY += secondDigits * 48;
+        CGFloat secondY = firstY + 64;
         CGFloat left = right - columns * CellSize;
         ColumnBand result = {0, columns, right, secondY + 80, 24};
         if (!multiplication) [guide addBand:result annotationLevels:addition ? 1 : 2];
@@ -260,31 +274,70 @@ static NSString *CLGuidePlace(NSUInteger place) {
             prompt:multiplication ? @"在亮框寫下乘法符號。" : @"在亮框寫下題目的運算符號。"];
         if (addition) {
             NSUInteger amounts[] = {a, b};
-            [guide addCarryStepsInBand:result prefix:@"addition" amounts:amounts count:2 multiplier:NSNotFound scale:1];
+            [guide addCarryStepsInBand:result prefix:@"addition" amounts:amounts count:2 multiplier:NSNotFound scale:1 style:MultiplicationStyleSol];
         } else if (multiplication) {
-            NSUInteger products[secondDigits], shift = 1, multiplierDigits = b;
-            for (NSUInteger row = 0; row < secondDigits; row++, shift *= 10, multiplierDigits /= 10) {
-                NSUInteger multiplier = multiplierDigits % 10, operand = a;
-                CGFloat carryY = 188 + row * 128;
-                ColumnBand product = {row, firstDigits + 1, right, carryY + 48, carryY};
-                result.resultY = product.resultY;
-                [guide addBand:product annotationLevels:1];
-                [guide addCarryStepsInBand:product prefix:[NSString stringWithFormat:@"multiplication.row.%lu", (unsigned long)row]
-                    amounts:&operand count:1 multiplier:row scale:multiplier];
-                products[row] = WrittenProductRowMake(a, multiplier, shift).product;
+            BOOL expanded = style == MultiplicationStyleExpanded;
+            BOOL below = style == MultiplicationStyleBelow;
+            NSUInteger rowsPerDigit = expanded ? firstDigits : 1;
+            NSUInteger rowCount = secondDigits * rowsPerDigit;
+            NSUInteger products[rowCount], multiplierDigits = b, multiplierWeight = 1;
+            CGFloat nextY = secondY + 92;
+            for (NSUInteger row = 0; row < secondDigits; row++, multiplierWeight *= 10, multiplierDigits /= 10) {
+                NSUInteger multiplier = multiplierDigits % 10, digitsLeft = a, weight = multiplierWeight;
+                for (NSUInteger place = 0; place < rowsPerDigit; place++, digitsLeft /= 10, weight *= 10) {
+                    NSUInteger index = row * rowsPerDigit + place;
+                    NSString *prefix = [NSString stringWithFormat:@"multiplication.row.%lu", (unsigned long)index];
+                    NSUInteger operand = expanded ? digitsLeft % 10 : a;
+                    products[index] = WrittenProductRowMake(operand, multiplier, weight).product;
+                    ColumnBand product = {row + place, expanded ? 2 : firstDigits + 1, right, nextY, nextY};
+                    if (style == MultiplicationStyleSol) product.resultY += 48;
+                    if (below) product.carryY += 64;
+                    if (style == MultiplicationStyleAbove) {
+                        product.carryY = firstY - (row + 1) * 48;
+                        BoxRow marks = {product.carryY, 40};
+                        [guide addBoxRows:&marks count:1 columns:NSMakeRange(1, firstDigits) anchor:right rightAligned:YES];
+                    }
+                    [guide addBand:product annotationLevels:style == MultiplicationStyleSol || below];
+                    if (padZeros) {
+                        for (NSUInteger zero = 0; zero < product.first; zero++) {
+                            CGRect cell = Cell(right, zero, product.resultY, CellSize);
+                            [guide addBox:cell];
+                            [guide addStep:[NSString stringWithFormat:@"%@.zero.%lu", prefix, (unsigned long)zero]
+                                option:HandwritingGuideOptionCalculation prompt:@"先在這一位補 0，對齊這一排的位值。" rect:cell];
+                        }
+                    }
+                    if (expanded) {
+                        NSString *prompt = [NSString stringWithFormat:@"被乘數的%@乘以乘數的%@，先把積的個位數寫在%@。",
+                            CLGuidePlace(place), CLGuidePlace(row), CLGuidePlace(product.first)];
+                        [guide addStep:[prefix stringByAppendingString:@".product"] option:HandwritingGuideOptionCalculation
+                            prompt:prompt rect:Cell(right, product.first, product.resultY, CellSize)];
+                        if (operand * multiplier >= 10) {
+                            [guide addStep:[prefix stringByAppendingString:@".leading"] option:HandwritingGuideOptionCalculation
+                                prompt:@"把剛才乘得的十位數寫在左邊。" rect:Cell(right, product.first + 1, product.resultY, CellSize)];
+                        }
+                    } else {
+                        [guide addCarryStepsInBand:product prefix:prefix amounts:&operand count:1 multiplier:row scale:multiplier style:style];
+                    }
+                    result.resultY = product.resultY;
+                    nextY = below ? product.carryY + 64 : product.resultY + 80;
+                }
             }
-            if (secondDigits > 1) {
-                [guide addRule:CGRectMake(left, result.resultY + 80, columns * CellSize, 0)];
-                result.carryY = result.resultY + 100;
-                result.resultY = result.carryY + 48;
-                [guide addBand:result annotationLevels:1];
+            if (rowCount > 1) {
+                [guide addRule:CGRectMake(left, nextY, columns * CellSize, 0)];
+                result.carryY = nextY + 20;
+                result.resultY = result.carryY;
+                if (below) result.carryY += 64;
+                else if (style != MultiplicationStyleMental) result.resultY += 48;
+                [guide addBand:result annotationLevels:style != MultiplicationStyleMental];
                 [guide addCarryStepsInBand:result prefix:@"multiplication.sum" amounts:products
-                    count:secondDigits multiplier:NSNotFound scale:1];
+                    count:rowCount multiplier:NSNotFound scale:1 style:style];
             }
         } else {
             [guide addSubtractionOf:a minus:b band:result prefix:@"subtraction" perColumn:YES];
         }
         NSString *review = multiplication ? @"檢查每排起點和進位記號，再看看最後的結果。" : @"回看題目，檢查自己的數字、符號和記號。";
+        if (multiplication && style == MultiplicationStyleMental) review = @"回想進位，檢查各位數的結果。";
+        if (multiplication && style == MultiplicationStyleExpanded) review = @"檢查每排的位值和最後的結果。";
         [guide addReview:review rect:CGRectMake(left, result.resultY, columns * CellSize, CellSize)];
     } else {
         NSUInteger count = firstDigits;
@@ -342,6 +395,8 @@ static NSString *CLGuidePlace(NSUInteger place) {
         [guide addReview:@"檢查商有沒有漏位、餘數是否比除數小，再回看題目。"
             rect:CGRectMake(startX, quotientY, count * CellSize, CellSize)];
     }
+    guide->_operatorLabel = [[HandwritingGuideLabel alloc] initWithText:ArithmeticOperatorGlyph(operatorSymbol)
+        rect:guide.steps.firstObject.targetRect];
     [guide finishWithMinimumSize:minimumSize];
     return guide;
 }

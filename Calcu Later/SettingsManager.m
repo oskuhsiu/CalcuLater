@@ -18,6 +18,10 @@ static const PreferenceDefinition Preferences[SettingsPreferenceCount] = {
     [SettingsPreferenceDrillTier] = {@"drillTier", DrillTierD2, DrillTierD1, DrillTierMixed, NO},
     [SettingsPreferenceAnswerMode] = {@"answerMode", AnswerModeMultipleChoice, AnswerModeMultipleChoice, AnswerModeWriting, NO},
     [SettingsPreferenceHandwritingGuide] = {@"handwritingGuideOptions", HandwritingGuideOptionAll, 0, HandwritingGuideOptionAll, NO},
+    [SettingsPreferenceFreeWriting] = {@"freeWriting", NO, 0, 1, YES},
+    [SettingsPreferenceExpandedMultiplication] = {@"expandedMultiplication", NO, 0, 1, YES},
+    [SettingsPreferencePadMultiplicationZeros] = {@"padMultiplicationZeros", NO, 0, 1, YES},
+    [SettingsPreferenceMultiplicationCarry] = {@"multiplicationCarry", MultiplicationStyleSol, MultiplicationStyleSol, MultiplicationStyleMental, NO},
 };
 
 static BOOL InRange(NSInteger value, PreferenceDefinition definition) {
@@ -40,6 +44,11 @@ static NSInteger ReadPreference(NSUserDefaults *defaults, PreferenceDefinition d
     return definition.defaultValue;
 }
 
+@interface SettingsManager ()
+@property (nonatomic) BOOL expandedMultiplication;
+@property (nonatomic) MultiplicationStyle multiplicationCarry;
+@end
+
 @implementation SettingsManager {
     NSUserDefaults *_defaults;
 }
@@ -61,6 +70,10 @@ static NSInteger ReadPreference(NSUserDefaults *defaults, PreferenceDefinition d
         [self loadSettings];
     }
     return self;
+}
+
+- (MultiplicationStyle)multiplicationStyle {
+    return self.expandedMultiplication ? MultiplicationStyleExpanded : self.multiplicationCarry;
 }
 
 - (BOOL)hasOperationOtherThan:(SettingsPreference)excluded {

@@ -20,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSUInteger strokeCount;
 @property (nonatomic, readonly) BOOL canUndo;
 @property (nonatomic) HandwritingGuideOptions guideOptions;
+@property (nonatomic) BOOL freeWriting;
 @property (nonatomic, readonly) CGSize paperSize;
 @property (nonatomic, readonly) CGRect guideFocusRect;
 @property (nonatomic, copy, readonly) NSString *guideStepID;

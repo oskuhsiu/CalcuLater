@@ -153,7 +153,7 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     return self.currentGuideStep && [self.triggeredGuideTargets containsObject:[NSValue valueWithCGRect:self.guideFocusRect]];
 }
 - (NSString *)guidePrompt {
-    if (self.guideCompleted && self.guideOptions != 0) return CLGuideCompletionPrompt;
+    if (self.guideCompleted && self.guideStepCount) return CLGuideCompletionPrompt;
     return self.currentGuideStep.prompt ?: @"";
 }
 - (NSString *)guideStepID { return self.currentGuideStep.identifier ?: @""; }
@@ -165,12 +165,12 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
     NSArray<HandwritingGuideStep *> *steps = self.guide.steps;
     for (NSUInteger index = 0; index < steps.count; index++) {
         HandwritingGuideStep *step = steps[index];
-        if (step.option & self.guideOptions) {
+        if (!self.freeWriting && (step.option & self.guideOptions)) {
             [indexes addIndex:index];
             [prompts addObject:step.prompt];
         }
     }
-    if (self.guideOptions) [prompts addObject:CLGuideCompletionPrompt];
+    if (!self.freeWriting && self.guideOptions) [prompts addObject:CLGuideCompletionPrompt];
     self.guidePromptsForLayout = prompts;
     self.visibleGuideIndexes = indexes;
     NSUInteger next = [indexes indexGreaterThanOrEqualToIndex:self.canonicalGuideIndex + self.guideCompleted];
@@ -181,6 +181,12 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
         self.canonicalGuideIndex = indexes.lastIndex;
     }
     [self setNeedsDisplay];
+}
+- (void)setFreeWriting:(BOOL)freeWriting {
+    if (_freeWriting == freeWriting) return;
+    [self cancelGuideAdvance];
+    _freeWriting = freeWriting;
+    [self updateVisibleGuideIndexes];
 }
 - (void)setGuideOptions:(HandwritingGuideOptions)guideOptions {
     NSParameterAssert((guideOptions & ~HandwritingGuideOptionAll) == 0);
@@ -311,13 +317,13 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
 #pragma mark - Drawing and history
 
 - (void)drawRect:(CGRect)rect {
-    if (!self.guide || self.guideOptions == 0) return;
+    if (!self.guide || (!self.freeWriting && self.guideOptions == 0)) return;
     CGContextRef context = UIGraphicsGetCurrentContext();
     CGRect paint = CGRectIntersection(CGRectInset(rect, -2, -2), self.bounds);
     if (CGRectIsEmpty(paint)) return;
     UIColor *ink = ChildUI.brownText;
     [[ink colorWithAlphaComponent:0.08] setFill];
-    CGFloat startX = 18 + 26 * MAX(0, floor((CGRectGetMinX(paint) - 18) / 26));
+    CGFloat startX = 18 + 26 * ceil((CGRectGetMinX(paint) - 18) / 26);
     CGFloat startY = 18 + 26 * MAX(0, floor((CGRectGetMinY(paint) - 18) / 26));
     for (CGFloat x = startX; x < CGRectGetMaxX(paint); x += 26) {
         for (CGFloat y = startY; y < CGRectGetMaxY(paint); y += 26) {
@@ -333,14 +339,18 @@ static BOOL CLStrokeSegmentHitsRect(CGPoint start, CGPoint end, CGRect rect) {
         CGContextSetLineWidth(context, 2.5);
         CGContextDrawPath(context, kCGPathFillStroke);
     }
-    [[ink colorWithAlphaComponent:0.18] setStroke];
-    CGFloat dash[] = {3, 5};
-    CGContextSetLineDash(context, 0, dash, 2);
-    CGContextSetLineWidth(context, 1);
-    for (NSValue *value in self.guide.boxes) {
-        if (!CGRectIntersectsRect(paint, value.CGRectValue)) continue;
-        CGContextAddPath(context, [UIBezierPath bezierPathWithRoundedRect:value.CGRectValue cornerRadius:9].CGPath);
-        CGContextStrokePath(context);
+    if (self.freeWriting) {
+        [self.guide.operatorLabel drawWithinRect:paint];
+    } else {
+        [[ink colorWithAlphaComponent:0.18] setStroke];
+        CGFloat dash[] = {3, 5};
+        CGContextSetLineDash(context, 0, dash, 2);
+        CGContextSetLineWidth(context, 1);
+        for (NSValue *value in self.guide.boxes) {
+            if (!CGRectIntersectsRect(paint, value.CGRectValue)) continue;
+            CGContextAddPath(context, [UIBezierPath bezierPathWithRoundedRect:value.CGRectValue cornerRadius:9].CGPath);
+            CGContextStrokePath(context);
+        }
     }
     [[ink colorWithAlphaComponent:0.6] setStroke];
     CGContextSetLineDash(context, 0, NULL, 0);

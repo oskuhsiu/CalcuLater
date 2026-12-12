@@ -26,6 +26,10 @@ typedef NS_ENUM(NSInteger, SettingsPreference) {
     SettingsPreferenceDrillTier,
     SettingsPreferenceAnswerMode,
     SettingsPreferenceHandwritingGuide,
+    SettingsPreferenceFreeWriting,
+    SettingsPreferenceExpandedMultiplication,
+    SettingsPreferencePadMultiplicationZeros,
+    SettingsPreferenceMultiplicationCarry,
     SettingsPreferenceCount,
 };
 
@@ -39,6 +43,9 @@ typedef NS_ENUM(NSInteger, SettingsPreference) {
 @property (nonatomic) AnswerMode answerMode;
 @property (nonatomic) BOOL unlimitedPractice;
 @property (nonatomic) HandwritingGuideOptions handwritingGuideOptions;
+@property (nonatomic) BOOL freeWriting;
+@property (nonatomic) BOOL padMultiplicationZeros;
+@property (nonatomic, readonly) MultiplicationStyle multiplicationStyle;
 @property (nonatomic) BOOL soundEffectsEnabled;
 @property (nonatomic) BOOL mascotEnabled;
 

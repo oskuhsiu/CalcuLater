@@ -81,6 +81,44 @@
         XCTAssertEqual(step.targetRect.origin.x, [self step:@"multiplication.row.0.column.0.result" in:zeroRows].targetRect.origin.x - row * 56);
     }
 }
+- (void)testShiftedProductCarriesFollowTheSelectedReferenceRow {
+    for (MultiplicationStyle style = MultiplicationStyleSol; style <= MultiplicationStyleMental; style++) {
+        HandwritingGuide *guide = [HandwritingGuide guideWithNumber1:107 number2:99 operator:@"×"
+            minimumSize:CGSizeZero style:style padZeros:YES];
+        CGRect units = [self step:@"multiplication.row.0.column.0.result" in:guide].targetRect;
+        CGRect shifted = [self step:@"multiplication.row.1.column.0.result" in:guide].targetRect;
+        CGRect zero = [self step:@"multiplication.row.1.zero.0" in:guide].targetRect;
+        XCTAssertEqual(zero.origin.x, units.origin.x);
+        XCTAssertEqual(zero.origin.y, shifted.origin.y);
+        XCTAssertEqual(CGRectGetMaxX(shifted), zero.origin.x);
+        if (style == MultiplicationStyleMental) {
+            XCTAssertEqual([self stepsEnding:@".carry" in:guide].count, 0u);
+            continue;
+        }
+        CGRect mark = [self step:@"multiplication.row.1.column.0.carry" in:guide].targetRect;
+        if (style == MultiplicationStyleAbove) {
+            XCTAssertEqual(CGRectGetMaxX(mark), units.origin.x);
+            XCTAssertLessThan(CGRectGetMaxY(mark), guide.steps.firstObject.targetRect.origin.y);
+        } else {
+            XCTAssertEqual(CGRectGetMaxX(mark), shifted.origin.x);
+            if (style == MultiplicationStyleBelow) XCTAssertGreaterThan(mark.origin.y, CGRectGetMaxY(shifted));
+            else XCTAssertLessThan(CGRectGetMaxY(mark), shifted.origin.y);
+        }
+    }
+}
+- (void)testExpandedMultiplicationKeepsZeroTermsAndSumsAllPlaceProducts {
+    HandwritingGuide *guide = [HandwritingGuide guideWithNumber1:107 number2:29 operator:@"×"
+        minimumSize:CGSizeZero style:MultiplicationStyleExpanded padZeros:NO];
+    NSArray<HandwritingGuideStep *> *products = [self stepsEnding:@".product" in:guide];
+    XCTAssertEqual(products.count, 6u);
+    XCTAssertEqual(products[1].targetRect.origin.x, products[3].targetRect.origin.x);
+    XCTAssertEqual(products[5].targetRect.origin.x, products[0].targetRect.origin.x - 3 * 56);
+    XCTAssertNotNil([self step:@"multiplication.row.0.leading" in:guide]);
+    XCTAssertNotNil([self step:@"multiplication.sum.column.1.carry" in:guide]);
+    XCTAssertNotNil([self step:@"multiplication.sum.column.2.carry" in:guide]);
+    XCTAssertNotNil([self step:@"multiplication.sum.column.3.result" in:guide]);
+    XCTAssertEqualObjects([guide.labels valueForKey:@"text"], (@[@"7", @"0", @"1", @"9", @"2"]));
+}
 - (void)testLongDivisionKeepsZeroPlacesAndCompactWorkingStages {
     HandwritingGuide *ordinary = [self guide:156 operation:@"÷" second:3];
     XCTAssertEqual([self stepsEnding:@".quotient" in:ordinary].count, 2u);

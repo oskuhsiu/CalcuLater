@@ -42,6 +42,24 @@ static const SettingsSection Sections[] = {
         {@"settings.practiceLength.0", @"無限練習", @"按「休息」查看本次完成的題數。", SettingsPreferenceUnlimitedPractice, YES},
         {@"settings.practiceLength.1", @"每輪10題", nil, SettingsPreferenceUnlimitedPractice, NO},
     }},
+    {@"手寫方式", nil, {
+        {@"settings.freeWriting.0", @"引導書寫", nil, SettingsPreferenceFreeWriting, NO},
+        {@"settings.freeWriting.1", @"自由書寫", nil, SettingsPreferenceFreeWriting, YES},
+    }},
+    {@"乘法寫法", nil, {
+        {@"settings.multiplication.standard", @"標準直式", nil, SettingsPreferenceExpandedMultiplication, NO},
+        {@"settings.multiplication.expanded", @"分解乘法", nil, SettingsPreferenceExpandedMultiplication, YES},
+    }},
+    {@"乘法・部分積對齊", nil, {
+        {@"settings.multiplication.padZeros.0", @"左移留白", nil, SettingsPreferencePadMultiplicationZeros, NO},
+        {@"settings.multiplication.padZeros.1", @"右側補零", nil, SettingsPreferencePadMultiplicationZeros, YES},
+    }},
+    {@"乘法・進位位置", nil, {
+        {@"settings.multiplication.carry.0", @"sol model 法", nil, SettingsPreferenceMultiplicationCarry, MultiplicationStyleSol},
+        {@"settings.multiplication.carry.1", @"被乘數上方", nil, SettingsPreferenceMultiplicationCarry, MultiplicationStyleAbove},
+        {@"settings.multiplication.carry.2", @"答案下方", nil, SettingsPreferenceMultiplicationCarry, MultiplicationStyleBelow},
+        {@"settings.multiplication.carry.3", @"心算進位", nil, SettingsPreferenceMultiplicationCarry, MultiplicationStyleMental},
+    }},
 };
 
 static NSString *const OperationRequired = @"至少需要一種運算。先開啟其他運算，再關閉這一種。";
@@ -122,7 +140,16 @@ static BOOL UsesSettingsSwitch(SettingsRow row) { return row.preference <= Setti
 
 - (void)doneButtonTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return sizeof(Sections) / sizeof(Sections[0]); }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    NSInteger count = sizeof(Sections) / sizeof(Sections[0]);
+    for (NSInteger index = 0; index < count; index++) {
+        SettingsPreference preference = Sections[index].rows[0].preference;
+        if (preference == SettingsPreferenceFreeWriting && self.settingsManager.answerMode != AnswerModeWriting) return index;
+        if (preference == SettingsPreferencePadMultiplicationZeros && self.settingsManager.freeWriting) return index;
+        if (preference == SettingsPreferenceMultiplicationCarry && self.settingsManager.multiplicationStyle == MultiplicationStyleExpanded) return index;
+    }
+    return count;
+}
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     const SettingsRow *rows = Sections[section].rows;
@@ -210,12 +237,24 @@ static BOOL UsesSettingsSwitch(SettingsRow row) { return row.preference <= Setti
         [toggle sendActionsForControlEvents:UIControlEventValueChanged];
         return;
     }
+    NSInteger previousCount = tableView.numberOfSections;
     if (![self.settingsManager applyValue:row.choice forPreference:row.preference]) return;
     for (UITableViewCell *cell in tableView.visibleCells) {
         NSIndexPath *path = [tableView indexPathForCell:cell];
         if (path.section == indexPath.section) MarkSettingsChoice(cell, path.row == indexPath.row);
     }
-    [UIView performWithoutAnimation:^{ [tableView performBatchUpdates:nil completion:nil]; }];
+    NSInteger count = [self numberOfSectionsInTableView:tableView];
+    [UIView performWithoutAnimation:^{
+        if (count > previousCount) {
+            [tableView insertSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(previousCount, count - previousCount)]
+                     withRowAnimation:UITableViewRowAnimationNone];
+        } else if (count < previousCount) {
+            [tableView deleteSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(count, previousCount - count)]
+                     withRowAnimation:UITableViewRowAnimationNone];
+        } else {
+            [tableView performBatchUpdates:nil completion:nil];
+        }
+    }];
 }
 
 - (void)switchChanged:(UISwitch *)sender {
